@@ -374,7 +374,7 @@ fn cmd_daemon(cli: &Cli, args: &DaemonArgs) -> Result<i32> {
         }
 
         let listings = client.list_torrents()?;
-        let targets = select_targets(&listings, args.name.as_deref());
+        let targets = select_targets(&listings, args.name.as_deref(), args.all);
         if targets.is_empty() {
             eprintln!("no torrent matched the daemon target");
         }
@@ -465,6 +465,15 @@ fn daemon_seed_one(
     };
     let meta = delivery.meta;
 
+    // A torrent_file is required to seed; skip listings that only carry a
+    // raw-file/integrated delivery (the SDK cannot seed those directly).
+    if meta.torrent_file.trim().is_empty() {
+        if !quiet {
+            eprintln!("{}: skipping (no torrent metadata to seed)", meta.name);
+        }
+        return;
+    }
+
     if !no_download {
         let urls: Vec<String> = meta
             .real_files()
@@ -509,23 +518,26 @@ fn daemon_seed_one(
     }
 }
 
-/// Which listings the daemon should serve: a named one, or the newest `*-full`.
+/// Which listings the daemon should serve: a named one, every advertised
+/// torrent when `all` is set, or (default) just the newest `*-full`.
 fn select_targets<'a>(
     listings: &'a [TorrentListing],
     name: Option<&str>,
+    all: bool,
 ) -> Vec<&'a TorrentListing> {
-    match name {
-        Some(want) => listings.iter().filter(|l| l.name == want).collect(),
-        None => {
-            // Default: the highest "minecraft-<version>-full" by simple name sort.
-            let mut fulls: Vec<&TorrentListing> = listings
-                .iter()
-                .filter(|l| l.name.ends_with("-full"))
-                .collect();
-            fulls.sort_by(|a, b| a.name.cmp(&b.name));
-            fulls.pop().into_iter().collect()
-        }
+    if let Some(want) = name {
+        return listings.iter().filter(|l| l.name == want).collect();
     }
+    if all {
+        return listings.iter().collect();
+    }
+    // Default: the highest "minecraft-<version>-full" by simple name sort.
+    let mut fulls: Vec<&TorrentListing> = listings
+        .iter()
+        .filter(|l| l.name.ends_with("-full"))
+        .collect();
+    fulls.sort_by(|a, b| a.name.cmp(&b.name));
+    fulls.pop().into_iter().collect()
 }
 
 fn resolve_hash(client: &mut Client, name: Option<&str>, hash: Option<&str>) -> Result<String> {

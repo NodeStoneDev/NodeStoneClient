@@ -75,6 +75,8 @@ nodestone remove minecraft-1.21-full    # 从做种集中移除（unenroll）
 
 nodestone daemon                        # 常驻：自动更新清单 + 下载 + 做种最新版本
 nodestone daemon --once                 # 只跑一轮（测试 / cron）
+nodestone daemon --all                  # 做种清单里所有 torrent（全量 seeder）
+nodestone daemon --all --no-download    # 只做种本地已有的文件（如复用的文件缓存）
 nodestone daemon --name minecraft-1.21-full --refresh-interval 300 --no-download
 ```
 
@@ -87,7 +89,7 @@ nodestone daemon --name minecraft-1.21-full --refresh-interval 300 --no-download
 1. `seed`/`daemon` 先 `get_torrent` 把版本的文件树展开（SDK 必须展开后才能 `fetch_files`）。
 2. `seed_torrent(torrent_file, content_path=download_dir)` 把下载目录挂载为做种源，SDK 用 `force_recheck` 做真实哈希校验后进入 seeding。
 3. daemon 把做种集写入 `state.json`；每次启动读回并对每个 enabled 种子重新 `seed_torrent`（SDK 不跨会话保留），再循环 `service_seed`。
-4. 每轮 `refresh_manifest`，若清单 revision 变化就重新挑选目标（默认最新的 `*-full`）下载并加入做种。
+4. 每轮 `refresh_manifest`，若清单 revision 变化就重新挑选目标（默认最新的 `*-full`）下载并加入做种。加 `--all` 则做种清单中所有 torrent（全量 seeder）；只有 raw-file/integrated 交付、缺少 torrent 元数据的条目会被跳过。
 
 ## CI / 发布
 

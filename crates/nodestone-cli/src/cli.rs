@@ -129,6 +129,11 @@ pub struct DaemonArgs {
     /// Version name to keep seeded (default: latest advertised by the manifest).
     #[arg(long, value_name = "NAME")]
     pub name: Option<String>,
+    /// Seed every torrent the manifest advertises (overrides the default
+    /// newest-only selection). Combine with `--no-download` to seed only what
+    /// is already on disk.
+    #[arg(long)]
+    pub all: bool,
     /// Seconds between manifest refreshes while running.
     #[arg(long, default_value_t = 300, value_name = "SECS")]
     pub refresh_interval: u64,
