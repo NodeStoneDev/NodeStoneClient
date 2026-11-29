@@ -1,4 +1,12 @@
-//! Links the Nodestone SDK C ABI and stages its runtime DLLs next to the binary.
+//! Links the Nodestone SDK C ABI and stages its runtime libraries next to the
+//! binary.
+//!
+//! * Windows: stages the `nodestone.dll` + dependency DLL closure into the target
+//!   `deps` dir so `cargo run`/`cargo test` work without a manual PATH edit.
+//! * Linux: links `libnodestone.so` from the bundle's `lib/` dir and expects the
+//!   runtime `.so` closure to sit beside the executable (rpath `$ORIGIN`, set on
+//!   the CLI binary) or to be reachable via `LD_LIBRARY_PATH=<bundle>/lib`. No
+//!   Windows DLLs are touched.
 //!
 //! Resolution order for the SDK directory (`NODESTONE_SDK_DIR` wins):
 //!   1. `$NODESTONE_SDK_DIR`            — explicit override
@@ -50,21 +58,43 @@ fn main() {
         println!("cargo:rustc-link-search=native={}", dir.display());
     }
 
-    // Windows: stage runtime DLLs so tests/examples can load them.
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+
+    if target_os == "windows" {
+        // Windows: stage runtime DLLs so tests/examples can load them.
         let dll_dirs = candidate_runtime_dirs(&sdk_dir, &repo_root);
         for dir in &dll_dirs {
             println!("cargo:rustc-link-search=native={}", dir.display());
         }
         stage_windows_runtime(&dll_dirs, &sdk_dir);
-    }
 
-    // The C ABI needs the C runtime on non-Windows; on Windows the gnu toolchain
-    // supplies it. Keep the standard system libs minimal and portable.
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        // The gnu toolchain supplies the C runtime; these are the Win32 system
+        // libs the C ABI actually references.
         println!("cargo:rustc-link-lib=dylib=ws2_32");
         println!("cargo:rustc-link-lib=dylib=wsock32");
         println!("cargo:rustc-link-lib=dylib=crypt32");
+    } else {
+        // Linux / other Unix: link `libnodestone.so` from the bundle's `lib/` dir.
+        // `candidate_import_dirs` above already adds `lib/`, but make the intent
+        // explicit and warn early if the shared library is missing.
+        let lib_dir = sdk_dir.join("lib");
+        if lib_dir.is_dir() {
+            println!("cargo:rustc-link-search=native={}", lib_dir.display());
+        }
+        let has_so = lib_dir.join("libnodestone.so").is_file()
+            || lib_dir.join("libnodestone.so.0").is_file()
+            || sdk_dir.join("libnodestone.so").is_file();
+        if !has_so {
+            println!(
+                "cargo:warning=libnodestone.so not found under {} — set NODESTONE_SDK_DIR to a \
+                 Linux native bundle (with include/ and lib/libnodestone.so).",
+                sdk_dir.display()
+            );
+        }
+        // The runtime `.so` closure is resolved next to the executable at runtime
+        // (rpath `$ORIGIN` on the CLI binary) or via LD_LIBRARY_PATH=<bundle>/lib.
+        // Nothing is copied here: a staged copy would go stale after an SDK bump.
+        println!("cargo:rerun-if-env-changed=LD_LIBRARY_PATH");
     }
 }
 

@@ -1,26 +1,31 @@
 name: release
 
-# Publishes a prebuilt Windows x86_64 binary bundle for each `v*` tag:
-#   nodestone.exe + the Nodestone native DLL closure + ca-bundle.crt + docs
-# plus a SHA256SUMS file.
+# Publishes prebuilt binary bundles for each `v*` tag:
+#   * nodestone-<ver>-windows-x64.zip   (nodestone.exe + native DLL closure + CA + headers)
+#   * nodestone-<ver>-linux-x64.tar.gz  (nodestone + native .so closure + CA + headers + README)
+# plus a matching .sha256 for each archive. Both platform jobs publish to the SAME
+# release; they race-safely create-or-reuse it (`gh release view || gh release
+# create`) and then `gh release upload --clobber` their own assets.
 #
-# The native layer comes from NodeStoneSDK's prebuilt `native-v*` release, so the
-# release job only builds the Rust workspace.
+# The native layer comes from NodeStoneSDK's prebuilt `native-v*` release, so these
+# jobs only build the Rust workspace. Bump `NATIVE_TAG` below to move both platforms
+# to a newer native SDK in lockstep.
 #
-# NOTE: Linux binaries are intentionally not produced yet. The workspace and the
-# packaging steps below are structured so a `linux` job can be added later by
-# publishing a matching native bundle for the target and appending it here.
+# glibc floor: the Linux bundle is built on ubuntu-22.04 (glibc 2.35), so this job
+# also pins `ubuntu-22.04` to keep the produced binary's glibc requirement at
+# >= 2.35 to match the SDK. Do not lower this floor without rebuilding the SDK.
 
 on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 env:
-  NATIVE_BUNDLE_URL: https://github.com/NodeStoneDev/NodeStoneSDK/releases/download/native-v0.1.0/nodestone-native-windows-x64.zip
+  NATIVE_TAG: native-v0.1.1
 
 jobs:
   windows:
@@ -29,6 +34,8 @@ jobs:
     defaults:
       run:
         shell: bash
+    env:
+      NATIVE_BUNDLE_URL: https://github.com/NodeStoneDev/NodeStoneSDK/releases/download/${{ env.NATIVE_TAG }}/nodestone-native-windows-x64.zip
     steps:
       - uses: actions/checkout@v4
 
@@ -108,14 +115,180 @@ jobs:
           set -euo pipefail
           export PATH="/c/Program Files/GitHub CLI:$PATH"
           cd dist
-          gh release create "$GITHUB_REF_NAME" \
-            --title "nodestone $GITHUB_REF_NAME" \
-            --repo "$GITHUB_REPOSITORY" \
-            --generate-notes \
-            --verify-tag \
+          # Race-safe: either platform job may create the release first.
+          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" \
+              --title "nodestone $GITHUB_REF_NAME" \
+              --repo "$GITHUB_REPOSITORY" \
+              --generate-notes \
+              --verify-tag || true
+          fi
+          gh release upload "$GITHUB_REF_NAME" \
             nodestone-*-windows-x64.zip \
             nodestone-*-windows-x64.zip.sha256 \
-            || gh release upload "$GITHUB_REF_NAME" \
-                 nodestone-*-windows-x64.zip \
-                 nodestone-*-windows-x64.zip.sha256 \
-                 --clobber --repo "$GITHUB_REPOSITORY"
+            --clobber --repo "$GITHUB_REPOSITORY"
+
+  linux:
+    name: package (linux x86_64)
+    # Pinned to 22.04 to keep the glibc floor at 2.35, matching the SDK bundle.
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUST_TARGET: x86_64-unknown-linux-gnu
+      NATIVE_BUNDLE_URL: https://github.com/NodeStoneDev/NodeStoneSDK/releases/download/${{ env.NATIVE_TAG }}/nodestone-native-linux-x64.tar.gz
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - name: Fetch prebuilt native bundle
+        run: |
+          set -euo pipefail
+          curl -fL -o native.tar.gz "$NATIVE_BUNDLE_URL"
+          mkdir -p sdk-src
+          tar -xzf native.tar.gz -C sdk-src
+          inner="$(find sdk-src -maxdepth 1 -mindepth 1 -type d | head -n1)"
+          mv "$inner" sdk
+          echo "--- sdk/lib ---"; ls -la sdk/lib
+
+      - name: Configure native env
+        run: |
+          echo "NODESTONE_SDK_DIR=$GITHUB_WORKSPACE/sdk" >> "$GITHUB_ENV"
+          echo "NODESTONE_CA_BUNDLE=$GITHUB_WORKSPACE/sdk/lib/ca-bundle.crt" >> "$GITHUB_ENV"
+
+      - name: Build release binary
+        run: cargo build --workspace --release --target "$RUST_TARGET"
+
+      - name: Verify \$ORIGIN rpath is baked in
+        run: |
+          set -euo pipefail
+          BIN="target/$RUST_TARGET/release/nodestone"
+          echo "=== dynamic tags ==="
+          readelf -d "$BIN" | grep -Ei 'rpath|runpath' || { echo "ERROR: no rpath on $BIN"; exit 1; }
+          # We force the classic DT_RPATH (transitive) rather than DT_RUNPATH.
+          readelf -d "$BIN" | grep -q 'RPATH' || { echo "ERROR: expected DT_RPATH (transitive), found only RUNPATH"; exit 1; }
+
+      - name: Assemble distributable
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          OUT="dist/nodestone-${VERSION}-linux-x64"
+          mkdir -p "$OUT"
+          cp "target/$RUST_TARGET/release/nodestone" "$OUT/"
+          # Full runtime .so closure, shipped next to the binary. -a keeps the
+          # bundle's own symlinks; the python pass below fills in the SONAME
+          # symlinks the bundle does not ship.
+          cp -a sdk/lib/*.so* "$OUT/"
+          cp sdk/lib/ca-bundle.crt "$OUT/"
+          cp sdk/include/nodestone/*.h "$OUT/" 2>/dev/null || true
+
+          # Create a SONAME symlink for every ELF .so whose DT_SONAME differs from
+          # its filename (e.g. libcurl.so.4 -> libcurl.so.4.7.0). Without these the
+          # loader cannot satisfy DT_NEEDED by name at extraction time.
+          python3 - "$OUT" <<'PY'
+          import os, struct, sys
+
+          def elf_soname(path):
+              with open(path, "rb") as f:
+                  data = f.read()
+              if data[:4] != b"\x7fELF" or data[4] != 2:
+                  return None
+              endian = "<" if data[5] == 1 else ">"
+              e = struct.unpack_from(endian + "16sHHIQQQIHHHHHH", data, 0)
+              shoff, shentsize, shnum = e[6], e[11], e[12]
+              shs = [struct.unpack_from(endian + "IIQQQQIIQQ", data, shoff + i * shentsize) for i in range(shnum)]
+              for sh in shs:
+                  if sh[1] == 6:  # SHT_DYNAMIC
+                      strtab = shs[sh[6]]
+                      str_off = strtab[4]
+                      off, size = sh[4], sh[5]
+                      for j in range(size // 16):
+                          tag, val = struct.unpack_from(endian + "QQ", data, off + j * 16)
+                          if tag == 0:
+                              break
+                          if tag == 14:  # DT_SONAME
+                              end = data.find(b"\x00", str_off + val)
+                              return data[str_off + val:end].decode()
+              return None
+
+          stage = sys.argv[1]
+          for name in sorted(os.listdir(stage)):
+              if ".so" not in name:
+                  continue
+              p = os.path.join(stage, name)
+              if os.path.islink(p) or not os.path.isfile(p):
+                  continue
+              so = elf_soname(p)
+              if so and so != name:
+                  link = os.path.join(stage, so)
+                  if not os.path.exists(link):
+                      os.symlink(name, link)
+                      print(f"soname link {so} -> {name}")
+          PY
+
+          echo "$VERSION" > "$OUT/VERSION"
+          cat > "$OUT/README.txt" <<EOF
+          nodestone ${VERSION} (Linux x86_64, glibc >= 2.35)
+
+          Self-contained: the binary links the bundled NodeStone SDK shared libraries
+          that ship in this same directory. They are located automatically via the
+          executable's \$ORIGIN rpath — no installation or LD_LIBRARY_PATH needed.
+
+          Run:
+            ./nodestone --help
+            ./nodestone version
+            ./nodestone manifest
+
+          Requirements:
+            * x86_64 Linux
+            * glibc >= 2.35 (built on Ubuntu 22.04). glibc itself is NOT bundled.
+
+          If you relocate only the binary, keep every *.so* file and ca-bundle.crt
+          beside it, or point LD_LIBRARY_PATH at the directory holding them.
+
+          Commands: version, manifest, list, download, seed, status, daemon
+          Docs: https://github.com/NodeStoneDev/NodeStoneClient
+          EOF
+
+          # Tar the parent so the archive carries a nodestone-<ver>-linux-x64/ top dir.
+          tar -C dist -czf "dist/nodestone-${VERSION}-linux-x64.tar.gz" "nodestone-${VERSION}-linux-x64"
+          ( cd dist && sha256sum "nodestone-${VERSION}-linux-x64.tar.gz" > "nodestone-${VERSION}-linux-x64.tar.gz.sha256" )
+          echo "=== archive ==="
+          ls -l "dist/nodestone-${VERSION}-linux-x64.tar.gz"
+          cat "dist/nodestone-${VERSION}-linux-x64.tar.gz.sha256"
+
+      - name: Runtime smoke (extracted tarball, no LD_LIBRARY_PATH)
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          TMP="$RUNNER_TEMP/xtract"
+          mkdir -p "$TMP"
+          tar -xzf "dist/nodestone-${VERSION}-linux-x64.tar.gz" -C "$TMP"
+          DIR="$TMP/nodestone-${VERSION}-linux-x64"
+          echo "=== extracted ==="; ls -la "$DIR"
+          echo "=== run purely off the shipped \$ORIGIN rpath ==="
+          ( unset LD_LIBRARY_PATH; export NODESTONE_DATA_DIR="$RUNNER_TEMP/nodestone-data"; cd "$DIR" && ./nodestone version && ./nodestone manifest )
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          cd dist
+          # Race-safe: either platform job may create the release first.
+          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" \
+              --title "nodestone $GITHUB_REF_NAME" \
+              --repo "$GITHUB_REPOSITORY" \
+              --generate-notes \
+              --verify-tag || true
+          fi
+          gh release upload "$GITHUB_REF_NAME" \
+            nodestone-*-linux-x64.tar.gz \
+            nodestone-*-linux-x64.tar.gz.sha256 \
+            --clobber --repo "$GITHUB_REPOSITORY"

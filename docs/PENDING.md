@@ -9,12 +9,15 @@
 
 后续要补一条「完整 CI」：在 CI 里直接从源码编译 libtorrent-ns（分支 `NS`，已内置 ns-schemes/ns-mirrors 补丁）+ NodeStoneSDK，再构建本客户端。可参考 NodeStoneSDK 的 `.github/workflows/native-release.yml` 的构建步骤。
 
-## P-2 Linux 预编译产物
+## P-2 Linux 预编译产物（已接入）
 
-目前只发布 Windows x86_64 预编译包。工作区与 `release.yml` 的打包步骤已预留结构，接入 Linux 需要：
-1. NodeStoneSDK 侧发布对应平台的原生包（`nodestone-native-linux-x64.zip`）；
-2. 在 `.github/workflows/release.yml` 追加一个 `linux` job（`ubuntu-latest`，target `x86_64-unknown-linux-gnu`），解压对应原生包后同样构建 + 打包。
-`build.rs` 里的 DLL 搬运逻辑目前仅 Windows 生效，Linux 需要处理 `.so` 的 `rpath` / 随包分发。
+已接入（`native-v0.1.1` 起）：
+
+1. NodeStoneSDK 侧已发布 `nodestone-native-linux-x64.tar.gz`（`lib/` 下为自包含非 glibc `.so` 闭包，构建于 ubuntu-22.04 ⇒ glibc ≥ 2.35）。
+2. `.github/workflows/release.yml` 增加 `linux` job（`ubuntu-22.04`，target `x86_64-unknown-linux-gnu`），打包 `nodestone-<ver>-linux-x64.tar.gz`（含二进制 + `.so` 闭包 + SONAME 符号链接 + ca-bundle + 头文件 + README）。
+3. `build.rs` Windows 分支不变；Linux 分支链接 `sdk/lib/libnodestone.so`，不搬运库。`crates/nodestone-cli/build.rs` 给二进制注入 `$ORIGIN` 的 `DT_RPATH`（`-Wl,--disable-new-dtags` 保证传递依赖生效），因此把 `.so` 闭包放二进制同目录即可直接运行。
+
+遗留注意：原生包里的闭包 `.so` 只带版本化文件名（如 `libcurl.so.4.7.0`，SONAME 为 `libcurl.so.4`），包内没有对应 SONAME 符号链接；`release.yml` 打包时已用 Python 按 DT_SONAME 自动补建。
 
 ## P-3 下载速度优化（来自 SDK 侧基准）
 

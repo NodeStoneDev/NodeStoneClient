@@ -11,9 +11,10 @@ permissions:
   contents: read
 
 env:
-  # Prebuilt native layer (nodestone.dll + DLL closure + headers + CA bundle)
-  # published by NodeStoneSDK's native-release workflow.
-  NATIVE_BUNDLE_URL: https://github.com/NodeStoneDev/NodeStoneSDK/releases/download/native-v0.1.0/nodestone-native-windows-x64.zip
+  # Prebuilt native layer (NodeStoneSDK shared libs + closure + headers + CA bundle)
+  # published by NodeStoneSDK's native-release workflow. Bump this one tag to keep
+  # both platforms in sync.
+  NATIVE_TAG: native-v0.1.1
 
 jobs:
   windows:
@@ -22,6 +23,8 @@ jobs:
     defaults:
       run:
         shell: bash
+    env:
+      NATIVE_BUNDLE_URL: https://github.com/NodeStoneDev/NodeStoneSDK/releases/download/${{ env.NATIVE_TAG }}/nodestone-native-windows-x64.zip
     steps:
       - uses: actions/checkout@v4
 
@@ -86,3 +89,136 @@ jobs:
           ./target/x86_64-pc-windows-gnu/release/nodestone.exe version
           ./target/x86_64-pc-windows-gnu/release/nodestone.exe manifest
           ./target/x86_64-pc-windows-gnu/release/nodestone.exe list
+
+  linux:
+    name: build & test (linux x86_64)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      NATIVE_BUNDLE_URL: https://github.com/NodeStoneDev/NodeStoneSDK/releases/download/${{ env.NATIVE_TAG }}/nodestone-native-linux-x64.tar.gz
+      RUST_TARGET: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      # The FFI layer comes from the prebuilt bundle, so no C++ build deps are
+      # needed — only a working C linker, which ubuntu-latest provides.
+      - name: Fetch prebuilt native bundle
+        run: |
+          set -euo pipefail
+          curl -fL -o native.tar.gz "$NATIVE_BUNDLE_URL"
+          mkdir -p sdk-src
+          tar -xzf native.tar.gz -C sdk-src
+          inner="$(find sdk-src -maxdepth 1 -mindepth 1 -type d | head -n1)"
+          mv "$inner" sdk
+          echo "--- bundle sdk/ ---"
+          ls -la sdk
+          echo "--- bundle sdk/lib ---"
+          ls -la sdk/lib
+
+      - name: Configure native env
+        run: |
+          echo "NODESTONE_SDK_DIR=$GITHUB_WORKSPACE/sdk" >> "$GITHUB_ENV"
+          echo "NODESTONE_CA_BUNDLE=$GITHUB_WORKSPACE/sdk/lib/ca-bundle.crt" >> "$GITHUB_ENV"
+          # Runtime .so resolution for cargo run / the smoke test.
+          echo "LD_LIBRARY_PATH=$GITHUB_WORKSPACE/sdk/lib" >> "$GITHUB_ENV"
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: fmt
+        run: cargo fmt --all -- --check
+
+      - name: clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: build
+        run: cargo build --workspace --release --target "$RUST_TARGET"
+
+      - name: unit tests
+        run: cargo test --workspace --release --target "$RUST_TARGET"
+
+      - name: rpath / link wiring check
+        run: |
+          set -euo pipefail
+          BIN="target/$RUST_TARGET/release/nodestone"
+          echo "=== DT_RPATH / DT_RUNPATH on the exe ==="
+          ( readelf -d "$BIN" | grep -Ei 'rpath|runpath' ) || echo "(no rpath tags)"
+          echo "=== ldd (bundle libs must resolve) ==="
+          ldd "$BIN"
+
+      - name: smoke test (real manifest fetch)
+        run: |
+          set -euo pipefail
+          export NODESTONE_DATA_DIR="$RUNNER_TEMP/nodestone-data"
+          BIN="target/$RUST_TARGET/release/nodestone"
+          "$BIN" version
+          "$BIN" manifest
+          "$BIN" list
+
+      # Reproduce the release packaging layout (SONAME symlinks beside the exe, no
+      # LD_LIBRARY_PATH) and prove the extracted binary runs purely off its $ORIGIN
+      # rpath. This catches "works in CI, broken tarball" before the tag is cut.
+      - name: packaged-layout runtime smoke
+        run: |
+          set -euo pipefail
+          BIN="target/$RUST_TARGET/release/nodestone"
+          STAGE="$RUNNER_TEMP/stage/linux-x64"
+          mkdir -p "$STAGE"
+          cp "$BIN" "$STAGE/"
+          cp sdk/lib/*.so* "$STAGE/" 2>/dev/null || true
+          cp sdk/lib/ca-bundle.crt "$STAGE/"
+          # Create SONAME symlinks for every ELF .so so the dynamic loader can find
+          # them by the names recorded in DT_NEEDED.
+          python3 - "$STAGE" <<'PY'
+          import os, struct, sys
+          def elf_soname(path):
+              with open(path, 'rb') as f:
+                  data = f.read()
+              if data[:4] != b'\x7fELF' or data[4] != 2:
+                  return None
+              endian = '<' if data[5] == 1 else '>'
+              e = struct.unpack_from(endian + '16sHHIQQQIHHHHHH', data, 0)
+              shoff, shentsize, shnum = e[6], e[11], e[12]
+              shs = [struct.unpack_from(endian + 'IIQQQQIIQQ', data, shoff + i * shentsize) for i in range(shnum)]
+              for sh in shs:
+                  if sh[1] == 6:  # SHT_DYNAMIC
+                      strtab = shs[sh[6]]; str_off = strtab[4]; off = sh[4]; size = sh[5]
+                      for j in range(size // 16):
+                          tag, val = struct.unpack_from(endian + 'QQ', data, off + j * 16)
+                          if tag == 0:
+                              break
+                          if tag == 14:  # DT_SONAME
+                              end = data.find(b'\x00', str_off + val)
+                              return data[str_off + val:end].decode()
+              return None
+          stage = sys.argv[1]
+          for name in sorted(os.listdir(stage)):
+              if '.so' not in name:
+                  continue
+              p = os.path.join(stage, name)
+              if os.path.islink(p) or not os.path.isfile(p):
+                  continue
+              so = elf_soname(p)
+              if so and so != name:
+                  link = os.path.join(stage, so)
+                  if not os.path.exists(link):
+                      os.symlink(name, link)
+                      print(f"soname link {so} -> {name}")
+          PY
+          echo "=== staged files ==="
+          ls -la "$STAGE"
+          echo "=== run WITHOUT LD_LIBRARY_PATH (relies on \$ORIGIN rpath) ==="
+          ( unset LD_LIBRARY_PATH; export NODESTONE_DATA_DIR="$RUNNER_TEMP/nodestone-data"; cd "$STAGE" && ./nodestone version )
