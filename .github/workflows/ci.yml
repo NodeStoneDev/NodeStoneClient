@@ -23,8 +23,6 @@ jobs:
     defaults:
       run:
         shell: bash
-    env:
-      NATIVE_BUNDLE_URL: https://github.com/NodeStoneDev/NodeStoneSDK/releases/download/${{ env.NATIVE_TAG }}/nodestone-native-windows-x64.zip
     steps:
       - uses: actions/checkout@v4
 
@@ -45,6 +43,8 @@ jobs:
 
       - name: Fetch prebuilt native bundle
         shell: pwsh
+        env:
+          NATIVE_BUNDLE_URL: https://github.com/NodeStoneDev/NodeStoneSDK/releases/download/${{ env.NATIVE_TAG }}/nodestone-native-windows-x64.zip
         run: |
           $ErrorActionPreference = "Stop"
           Invoke-WebRequest -Uri "$env:NATIVE_BUNDLE_URL" -OutFile native.zip
@@ -97,7 +97,6 @@ jobs:
       run:
         shell: bash
     env:
-      NATIVE_BUNDLE_URL: https://github.com/NodeStoneDev/NodeStoneSDK/releases/download/${{ env.NATIVE_TAG }}/nodestone-native-linux-x64.tar.gz
       RUST_TARGET: x86_64-unknown-linux-gnu
     steps:
       - uses: actions/checkout@v4
@@ -110,6 +109,8 @@ jobs:
       # The FFI layer comes from the prebuilt bundle, so no C++ build deps are
       # needed — only a working C linker, which ubuntu-latest provides.
       - name: Fetch prebuilt native bundle
+        env:
+          NATIVE_BUNDLE_URL: https://github.com/NodeStoneDev/NodeStoneSDK/releases/download/${{ env.NATIVE_TAG }}/nodestone-native-linux-x64.tar.gz
         run: |
           set -euo pipefail
           curl -fL -o native.tar.gz "$NATIVE_BUNDLE_URL"
