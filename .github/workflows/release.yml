@@ -85,16 +85,28 @@ jobs:
           Docs: https://github.com/NodeStoneDev/NodeStoneClient
           EOF
           echo "$VERSION" > "$OUT/VERSION"
-          cd dist
-          zip -qr "nodestone-${VERSION}-windows-x64.zip" "nodestone-${VERSION}-windows-x64"
-          sha256sum "nodestone-${VERSION}-windows-x64.zip" > "nodestone-${VERSION}-windows-x64.zip.sha256"
-          cat "nodestone-${VERSION}-windows-x64.zip.sha256"
+          # Zip + hash with Python: `zip` is not present in Git Bash on the runner.
+          python - "$OUT" "dist/nodestone-${VERSION}-windows-x64.zip" <<'PY'
+          import os, sys, zipfile, hashlib
+          src, out = sys.argv[1], sys.argv[2]
+          base = os.path.basename(src)
+          with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+              for dp, _, fs in os.walk(src):
+                  for f in sorted(fs):
+                      p = os.path.join(dp, f)
+                      z.write(p, os.path.join(base, os.path.relpath(p, src)))
+          h = hashlib.sha256(open(out, "rb").read()).hexdigest()
+          with open(out + ".sha256", "w") as fh:
+              fh.write(f"{h}  {os.path.basename(out)}\n")
+          print(f"{h}  {os.path.basename(out)}")
+          PY
 
       - name: Publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          export PATH="/c/Program Files/GitHub CLI:$PATH"
           cd dist
           gh release create "$GITHUB_REF_NAME" \
             --title "nodestone $GITHUB_REF_NAME" \
