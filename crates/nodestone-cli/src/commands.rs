@@ -1,0 +1,600 @@
+//! Command implementations.
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+use nodestone_core::{Client, Error, Result, SeedState, TorrentListing};
+
+use crate::cli::{
+    build_config, state_path, Cli, Command, DaemonArgs, DownloadArgs, ListArgs, ManifestArgs,
+    RemoveArgs, SeedArgs, StatusArgs,
+};
+use crate::output::{self, human_bytes, human_rate, percent, ProgressLine};
+use crate::state::{now_unix, DaemonState, SeedEntry};
+
+/// Route a parsed command to its handler. Returns the process exit code.
+pub fn dispatch(cli: &Cli) -> Result<i32> {
+    match &cli.command {
+        Command::Version => cmd_version(cli),
+        Command::Manifest(args) => cmd_manifest(cli, args),
+        Command::List(args) => cmd_list(cli, args),
+        Command::Download(args) => cmd_download(cli, args),
+        Command::Seed(args) => cmd_seed(cli, args),
+        Command::Status(args) => cmd_status(cli, args),
+        Command::Remove(args) => cmd_remove(cli, args),
+        Command::Daemon(args) => cmd_daemon(cli, args),
+    }
+}
+
+fn cmd_version(cli: &Cli) -> Result<i32> {
+    let config = build_config(cli);
+    println!("nodestone-cli {}", env!("CARGO_PKG_VERSION"));
+    println!("sdk          {}", nodestone_core::sdk_version());
+    println!("ncp          {}", nodestone_core::ncp_version());
+    println!("libtorrent   {}", nodestone_core::libtorrent_version());
+    println!("cache dir    {}", config.cache_dir.display());
+    println!("download dir {}", config.download_dir.display());
+    println!("state file   {}", state_path(cli).display());
+    Ok(0)
+}
+
+fn cmd_manifest(cli: &Cli, args: &ManifestArgs) -> Result<i32> {
+    let mut client = Client::open(build_config(cli))?;
+    let rev = client.refresh_manifest()?;
+    if args.revision_only {
+        println!("{rev}");
+        return Ok(0);
+    }
+    let listings = client.list_torrents()?;
+    println!("manifest revision {rev} ({} torrents)", listings.len());
+    Ok(0)
+}
+
+fn cmd_list(cli: &Cli, args: &ListArgs) -> Result<i32> {
+    let mut client = Client::open(build_config(cli))?;
+    if client.local_revision() < 0 {
+        client.refresh_manifest()?;
+    }
+    let mut listings = client.list_torrents()?;
+    if let Some(filter) = &args.filter {
+        listings.retain(|l| l.name.contains(filter.as_str()));
+    }
+    if args.json {
+        let json = serde_json::to_string_pretty(&listings)
+            .map_err(|e| Error::local(format!("serialize listings: {e}")))?;
+        println!("{json}");
+        return Ok(0);
+    }
+    let rows: Vec<Vec<String>> = listings
+        .iter()
+        .map(|l| {
+            vec![
+                short_hash(&l.torrenthash),
+                l.name.clone(),
+                l.delivery_kind.clone(),
+                if l.total_size >= 0 {
+                    human_bytes(l.total_size)
+                } else {
+                    "?".to_string()
+                },
+            ]
+        })
+        .collect();
+    output::table(&["HASH", "NAME", "DELIVERY", "SIZE"], &rows);
+    Ok(0)
+}
+
+fn cmd_download(cli: &Cli, args: &DownloadArgs) -> Result<i32> {
+    let mut client = Client::open(build_config(cli))?;
+    if client.local_revision() < 0 {
+        client.refresh_manifest()?;
+    }
+
+    let hash = resolve_hash(&mut client, args.name.as_deref(), args.hash.as_deref())?;
+    if !cli.quiet {
+        eprintln!("resolving {hash} ...");
+    }
+    let delivery = client.get_torrent(&hash)?;
+    let meta = delivery.meta;
+
+    if !cli.quiet {
+        eprintln!(
+            "{} — {} files, {} total ({})",
+            meta.name,
+            meta.real_file_count,
+            human_bytes(meta.total_size),
+            meta.delivery_kind.as_str()
+        );
+    }
+    if args.meta_only {
+        if let Some(report) = &args.report {
+            write_meta_report(report, &meta)?;
+        }
+        return Ok(0);
+    }
+
+    // Collect the origin URLs of every real file and fetch them by batch. The
+    // get_torrent above already expanded the tree, which fetch_files requires.
+    let urls: Vec<String> = meta
+        .real_files()
+        .filter_map(|f| f.orig_url.clone())
+        .collect();
+    if urls.is_empty() {
+        return Err(Error::local("torrent has no resolvable origin URLs"));
+    }
+
+    let mut line = ProgressLine::new();
+    let mut last_pct = -1i64;
+    let mut on_progress = |p: nodestone_core::Progress| {
+        let pct = (p.fraction() * 100.0) as i64;
+        if pct != last_pct {
+            last_pct = pct;
+            line.update(&format!(
+                "{}  {}/{} files  {}  {}",
+                percent(p.fraction()),
+                p.files_done,
+                p.files_total,
+                human_bytes(p.bytes_done),
+                human_rate(p.rate)
+            ));
+        }
+    };
+
+    let outcome = client.fetch_files(&urls, Some(&mut on_progress), None)?;
+    line.finish(&format!(
+        "downloaded {} files ({}), {} failed",
+        outcome.ok_count(),
+        human_bytes(meta.total_size),
+        outcome.failure_count()
+    ));
+
+    if let Some(report) = &args.report {
+        write_download_report(report, &meta, &outcome)?;
+    }
+    if outcome.is_total_success() {
+        Ok(0)
+    } else {
+        for f in &outcome.failures {
+            eprintln!("  failed {} : {}", f.nsfid_or_url, f.code_name);
+        }
+        Ok(1)
+    }
+}
+
+fn cmd_seed(cli: &Cli, args: &SeedArgs) -> Result<i32> {
+    let config = build_config(cli);
+    let download_dir = config.download_dir.clone();
+    let mut client = Client::open(config)?;
+    if client.local_revision() < 0 {
+        client.refresh_manifest()?;
+    }
+    let hash = resolve_hash(&mut client, args.name.as_deref(), args.hash.as_deref())?;
+    let delivery = client.get_torrent(&hash)?;
+    let meta = delivery.meta;
+
+    let torrent_file = meta.torrent_file.clone();
+    if !cli.quiet {
+        eprintln!("seeding {} from {}", meta.name, download_dir.display());
+    }
+    let seeded = client.seed_torrent(
+        &torrent_file,
+        Some(&download_dir.to_string_lossy().replace('\\', "/")),
+    )?;
+    if !cli.quiet {
+        eprintln!("seeding hash {seeded}");
+    }
+
+    // Persist intent so the daemon can restore it after restart.
+    let mut state = DaemonState::load(&state_path(cli)).unwrap_or_default();
+    state.upsert(SeedEntry {
+        torrenthash: seeded.clone(),
+        name: meta.name.clone(),
+        torrent_file,
+        content_path: download_dir.to_string_lossy().into_owned(),
+        added_unix: now_unix(),
+        enabled: true,
+    });
+    let _ = state.save(&state_path(cli));
+
+    // Service until the disk check completes and it reaches seeding (or timeout).
+    let mut waited = 0i32;
+    loop {
+        let status = client.service_seed(&seeded, 1000)?;
+        waited += 1000;
+        if !cli.quiet {
+            eprintln!(
+                "  {}  {} peers  up {}",
+                status.state.as_str(),
+                status.num_peers,
+                human_rate(status.upload_rate)
+            );
+        }
+        if status.state == SeedState::Seeding || status.state == SeedState::Finished {
+            if !cli.quiet {
+                eprintln!("seeding confirmed ({} bytes verified)", status.total_done);
+            }
+            if !args.watch {
+                return Ok(0);
+            }
+        }
+        if waited >= 120_000 && !args.watch {
+            eprintln!("timed out waiting for seeding (state still not seeding)");
+            return Ok(1);
+        }
+        if args.watch {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    }
+}
+
+fn cmd_status(cli: &Cli, args: &StatusArgs) -> Result<i32> {
+    let state = DaemonState::load(&state_path(cli)).unwrap_or_default();
+    if state.seeds.is_empty() {
+        if !cli.quiet {
+            println!(
+                "no seeded torrents recorded in {}",
+                state_path(cli).display()
+            );
+        }
+        return Ok(0);
+    }
+    let mut client = Client::open(build_config(cli))?;
+
+    let mut rows = Vec::new();
+    let mut json = Vec::new();
+    for entry in &state.seeds {
+        // Re-add to the session so we can read live status (SDK does not persist).
+        match client.seed_torrent(&entry.torrent_file, Some(&entry.content_path)) {
+            Ok(_) => {}
+            Err(e) if !cli.quiet => {
+                eprintln!("note: could not re-add {}: {e}", entry.name);
+            }
+            Err(_) => {}
+        }
+        if let Ok(status) = client.seed_status(&entry.torrenthash) {
+            if args.json {
+                json.push(serde_json::to_value(&status).unwrap_or_default());
+            } else {
+                rows.push(vec![
+                    short_hash(&entry.torrenthash),
+                    entry.name.clone(),
+                    status.state.as_str().to_string(),
+                    percent(status.progress as f64),
+                    human_bytes(status.total_upload),
+                    human_rate(status.upload_rate),
+                    status.num_peers.to_string(),
+                ]);
+            }
+        }
+    }
+    if args.json {
+        let text = serde_json::to_string_pretty(&json)
+            .map_err(|e| Error::local(format!("serialize status: {e}")))?;
+        println!("{text}");
+    } else {
+        output::table(
+            &["HASH", "NAME", "STATE", "PROG", "UPLOADED", "RATE", "PEERS"],
+            &rows,
+        );
+    }
+    Ok(0)
+}
+
+fn cmd_remove(cli: &Cli, args: &RemoveArgs) -> Result<i32> {
+    let path = state_path(cli);
+    let mut state = DaemonState::load(&path).unwrap_or_default();
+    if state.seeds.is_empty() {
+        if !cli.quiet {
+            eprintln!("no seeded torrents recorded in {}", path.display());
+        }
+        return Ok(0);
+    }
+
+    // Match the target against the seed set: exact hash, unique hash prefix, or name.
+    let target = args.target.trim();
+    let matched: Option<String> =
+        if let Some(e) = state.seeds.iter().find(|e| e.torrenthash == target) {
+            Some(e.torrenthash.clone())
+        } else if let Some(e) = state.seeds.iter().find(|e| e.name == target) {
+            Some(e.torrenthash.clone())
+        } else {
+            let by_prefix: Vec<&SeedEntry> = state
+                .seeds
+                .iter()
+                .filter(|e| e.torrenthash.starts_with(target))
+                .collect();
+            match by_prefix.as_slice() {
+                [one] => Some(one.torrenthash.clone()),
+                [] => None,
+                _ => {
+                    return Err(Error::local(format!(
+                        "'{target}' is an ambiguous hash prefix ({} seeds match)",
+                        by_prefix.len()
+                    )))
+                }
+            }
+        };
+
+    let Some(hash) = matched else {
+        return Err(Error::local(format!(
+            "no seeded torrent matches '{target}' (see `nodestone status`)"
+        )));
+    };
+
+    let name = state
+        .seeds
+        .iter()
+        .find(|e| e.torrenthash == hash)
+        .map(|e| e.name.clone())
+        .unwrap_or_default();
+    state.remove(&hash);
+    state
+        .save(&path)
+        .map_err(|e| Error::local(format!("save {}: {e}", path.display())))?;
+    if !cli.quiet {
+        println!("removed {} ({})", name, short_hash(&hash));
+    }
+    Ok(0)
+}
+
+fn cmd_daemon(cli: &Cli, args: &DaemonArgs) -> Result<i32> {
+    let config = build_config(cli);
+    let download_dir = config.download_dir.clone();
+    let mut client = Client::open(config)?;
+
+    if !cli.quiet {
+        eprintln!(
+            "nodestone daemon starting (refresh every {}s)",
+            args.refresh_interval
+        );
+    }
+
+    // The SDK does not persist torrents across sessions, so re-attach every
+    // seed recorded in our own state file before the loop starts servicing.
+    rehydrate_seeds(&mut client, cli);
+
+    loop {
+        let rev = match client.refresh_manifest() {
+            Ok(rev) => rev,
+            Err(e) => {
+                eprintln!("manifest refresh failed: {e}");
+                if args.once {
+                    return Err(e);
+                }
+                std::thread::sleep(std::time::Duration::from_secs(args.refresh_interval));
+                continue;
+            }
+        };
+        let mut state = DaemonState::load(&state_path(cli)).unwrap_or_default();
+        if rev != state.last_revision {
+            if !cli.quiet {
+                eprintln!("manifest revision {rev} (was {})", state.last_revision);
+            }
+            state.last_revision = rev;
+        }
+
+        let listings = client.list_torrents()?;
+        let targets = select_targets(&listings, args.name.as_deref());
+        if targets.is_empty() {
+            eprintln!("no torrent matched the daemon target");
+        }
+
+        for listing in targets {
+            daemon_seed_one(
+                &mut client,
+                &mut state,
+                &download_dir,
+                listing,
+                args.no_download,
+                cli.quiet,
+            );
+        }
+
+        // Record the manifest hash set for change detection.
+        let hashes: BTreeSet<String> = listings.iter().map(|l| l.torrenthash.clone()).collect();
+        state.known_hashes = hashes.into_iter().collect();
+        let _ = state.save(&state_path(cli));
+
+        // Make progress on every enabled seed for a slice of time.
+        let seeds: Vec<SeedEntry> = state.enabled().cloned().collect();
+        for entry in &seeds {
+            match client.service_seed(&entry.torrenthash, 1000) {
+                Ok(status) => {
+                    if !cli.quiet {
+                        eprintln!(
+                            "{}: {} peers {} up {}",
+                            entry.name,
+                            status.num_peers,
+                            status.state.as_str(),
+                            human_rate(status.upload_rate)
+                        );
+                    }
+                }
+                Err(e) => eprintln!("{}: service error: {e}", entry.name),
+            }
+        }
+
+        if args.once {
+            return Ok(0);
+        }
+        std::thread::sleep(std::time::Duration::from_secs(args.refresh_interval));
+    }
+}
+
+/// Re-attach every seed recorded in the state file to a freshly opened client.
+fn rehydrate_seeds(client: &mut Client, cli: &Cli) {
+    let state = DaemonState::load(&state_path(cli)).unwrap_or_default();
+    for entry in state.enabled() {
+        match client.seed_torrent(&entry.torrent_file, Some(&entry.content_path)) {
+            Ok(_) => {
+                if !cli.quiet {
+                    eprintln!("re-attached seed {}", entry.name);
+                }
+            }
+            Err(e) => {
+                if !cli.quiet {
+                    eprintln!("note: could not re-attach {}: {e}", entry.name);
+                }
+            }
+        }
+    }
+}
+
+/// Download (unless disabled) and start seeding one target listing.
+fn daemon_seed_one(
+    client: &mut Client,
+    state: &mut DaemonState,
+    download_dir: &std::path::Path,
+    listing: &TorrentListing,
+    no_download: bool,
+    quiet: bool,
+) {
+    // Already tracked?
+    if state
+        .enabled()
+        .any(|e| e.torrenthash == listing.torrenthash)
+    {
+        return;
+    }
+    let delivery = match client.get_torrent(&listing.torrenthash) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("{}: cannot resolve torrent: {e}", listing.name);
+            return;
+        }
+    };
+    let meta = delivery.meta;
+
+    if !no_download {
+        let urls: Vec<String> = meta
+            .real_files()
+            .filter_map(|f| f.orig_url.clone())
+            .collect();
+        if !urls.is_empty() && !quiet {
+            eprintln!("downloading {} ({} files)", meta.name, urls.len());
+        }
+        if !urls.is_empty() {
+            match client.fetch_files(&urls, None, None) {
+                Ok(batch) if !batch.is_total_success() => {
+                    eprintln!("{}: {} files failed", meta.name, batch.failure_count());
+                    return;
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    eprintln!("{}: download failed: {e}", meta.name);
+                    return;
+                }
+            }
+        }
+    }
+
+    match client.seed_torrent(
+        &meta.torrent_file,
+        Some(&download_dir.to_string_lossy().replace('\\', "/")),
+    ) {
+        Ok(hash) => {
+            state.upsert(SeedEntry {
+                torrenthash: hash,
+                name: meta.name.clone(),
+                torrent_file: meta.torrent_file.clone(),
+                content_path: download_dir.to_string_lossy().into_owned(),
+                added_unix: now_unix(),
+                enabled: true,
+            });
+            if !quiet {
+                eprintln!("seeding {}", meta.name);
+            }
+        }
+        Err(e) => eprintln!("{}: seed failed: {e}", meta.name),
+    }
+}
+
+/// Which listings the daemon should serve: a named one, or the newest `*-full`.
+fn select_targets<'a>(
+    listings: &'a [TorrentListing],
+    name: Option<&str>,
+) -> Vec<&'a TorrentListing> {
+    match name {
+        Some(want) => listings.iter().filter(|l| l.name == want).collect(),
+        None => {
+            // Default: the highest "minecraft-<version>-full" by simple name sort.
+            let mut fulls: Vec<&TorrentListing> = listings
+                .iter()
+                .filter(|l| l.name.ends_with("-full"))
+                .collect();
+            fulls.sort_by(|a, b| a.name.cmp(&b.name));
+            fulls.pop().into_iter().collect()
+        }
+    }
+}
+
+fn resolve_hash(client: &mut Client, name: Option<&str>, hash: Option<&str>) -> Result<String> {
+    if let Some(h) = hash {
+        return Ok(h.to_string());
+    }
+    let Some(name) = name else {
+        return Err(Error::local("specify a version name or --hash"));
+    };
+    // Accept an exact 64-hex hash passed as NAME too.
+    if name.len() == 64 && name.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Ok(name.to_string());
+    }
+    let listings = client.list_torrents()?;
+    if let Some(found) = listings.iter().find(|l| l.name == name) {
+        return Ok(found.torrenthash.clone());
+    }
+    // Fall back to a substring match, erroring if ambiguous.
+    let matches: Vec<&TorrentListing> = listings.iter().filter(|l| l.name.contains(name)).collect();
+    match matches.as_slice() {
+        [one] => Ok(one.torrenthash.clone()),
+        [] => Err(Error::local(format!(
+            "no torrent named '{name}' in the manifest"
+        ))),
+        many => {
+            let names: Vec<&str> = many.iter().map(|l| l.name.as_str()).collect();
+            Err(Error::local(format!(
+                "'{name}' is ambiguous; matches: {}",
+                names.join(", ")
+            )))
+        }
+    }
+}
+
+fn short_hash(hash: &str) -> String {
+    if hash.len() > 12 {
+        format!("{}…{}", &hash[..8], &hash[hash.len() - 4..])
+    } else {
+        hash.to_string()
+    }
+}
+
+fn write_meta_report(path: &PathBuf, meta: &nodestone_core::TorrentMeta) -> Result<()> {
+    let json = serde_json::to_string_pretty(meta)
+        .map_err(|e| Error::local(format!("serialize meta: {e}")))?;
+    std::fs::write(path, json)
+        .map_err(|e| Error::local(format!("write {}: {e}", path.display())))?;
+    Ok(())
+}
+
+fn write_download_report(
+    path: &PathBuf,
+    meta: &nodestone_core::TorrentMeta,
+    outcome: &nodestone_core::BatchOutcome,
+) -> Result<()> {
+    let report = serde_json::json!({
+        "torrent": {
+            "hash": meta.torrenthash,
+            "name": meta.name,
+            "total_size": meta.total_size,
+            "real_file_count": meta.real_file_count,
+        },
+        "ok": outcome.ok_count(),
+        "failed": outcome.failure_count(),
+        "failures": outcome.failures,
+    });
+    let text = serde_json::to_string_pretty(&report)
+        .map_err(|e| Error::local(format!("serialize report: {e}")))?;
+    std::fs::write(path, text)
+        .map_err(|e| Error::local(format!("write {}: {e}", path.display())))?;
+    Ok(())
+}

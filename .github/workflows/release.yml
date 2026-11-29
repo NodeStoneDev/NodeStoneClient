@@ -1,0 +1,109 @@
+name: release
+
+# Publishes a prebuilt Windows x86_64 binary bundle for each `v*` tag:
+#   nodestone.exe + the Nodestone native DLL closure + ca-bundle.crt + docs
+# plus a SHA256SUMS file.
+#
+# The native layer comes from NodeStoneSDK's prebuilt `native-v*` release, so the
+# release job only builds the Rust workspace.
+#
+# NOTE: Linux binaries are intentionally not produced yet. The workspace and the
+# packaging steps below are structured so a `linux` job can be added later by
+# publishing a matching native bundle for the target and appending it here.
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+env:
+  NATIVE_BUNDLE_URL: https://github.com/NodeStoneDev/NodeStoneSDK/releases/download/native-v0.1.0/nodestone-native-windows-x64.zip
+
+jobs:
+  windows:
+    name: package (windows x86_64)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable, gnu)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+
+      - name: Install MSYS2 gcc (gnu link target)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            unzip
+            zip
+
+      - name: Fetch prebuilt native bundle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Invoke-WebRequest -Uri "$env:NATIVE_BUNDLE_URL" -OutFile native.zip
+          Expand-Archive -Path native.zip -DestinationPath "$env:GITHUB_WORKSPACE/sdk-src"
+          $inner = Get-ChildItem "$env:GITHUB_WORKSPACE/sdk-src" -Directory | Select-Object -First 1
+          Move-Item $inner.FullName "$env:GITHUB_WORKSPACE/sdk"
+
+      - name: Configure native env
+        shell: bash
+        run: |
+          echo "NODESTONE_SDK_DIR=$GITHUB_WORKSPACE/sdk" >> "$GITHUB_ENV"
+          echo "C:/msys64/ucrt64/bin" >> "$GITHUB_PATH"
+
+      - name: Build release binary
+        run: cargo build --workspace --release --target x86_64-pc-windows-gnu
+
+      - name: Assemble distributable
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          OUT="dist/nodestone-${VERSION}-windows-x64"
+          mkdir -p "$OUT"
+          cp target/x86_64-pc-windows-gnu/release/nodestone.exe "$OUT/"
+          cp sdk/bin/*.dll "$OUT/"
+          cp sdk/bin/ca-bundle.crt "$OUT/"
+          cp sdk/include/nodestone/*.h "$OUT/" 2>/dev/null || true
+          cat > "$OUT/README.txt" <<EOF
+          nodestone ${VERSION} (Windows x86_64)
+
+          Run: nodestone.exe --help
+          The DLLs in this folder, and ca-bundle.crt, must stay next to nodestone.exe.
+
+          Commands: version, manifest, list, download, seed, status, daemon
+          Docs: https://github.com/NodeStoneDev/NodeStoneClient
+          EOF
+          echo "$VERSION" > "$OUT/VERSION"
+          cd dist
+          zip -qr "nodestone-${VERSION}-windows-x64.zip" "nodestone-${VERSION}-windows-x64"
+          sha256sum "nodestone-${VERSION}-windows-x64.zip" > "nodestone-${VERSION}-windows-x64.zip.sha256"
+          cat "nodestone-${VERSION}-windows-x64.zip.sha256"
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          cd dist
+          gh release create "$GITHUB_REF_NAME" \
+            --title "nodestone $GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --generate-notes \
+            --verify-tag \
+            nodestone-*-windows-x64.zip \
+            nodestone-*-windows-x64.zip.sha256 \
+            || gh release upload "$GITHUB_REF_NAME" \
+                 nodestone-*-windows-x64.zip \
+                 nodestone-*-windows-x64.zip.sha256 \
+                 --clobber --repo "$GITHUB_REPOSITORY"

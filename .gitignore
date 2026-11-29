@@ -1,0 +1,21 @@
+# OS / editor
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/
+
+# Rust
+/target/
+**/*.rs.bk
+Cargo.lock.tmp
+
+# Local build + runtime artifacts
+/build/
+/dist/
+/runtime/
+*.pdb
+/runtime-deps/
+
+# The SDK checkout the local dev build links against (see build.rs)
+/sdk/

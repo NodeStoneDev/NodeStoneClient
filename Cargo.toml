@@ -1,0 +1,29 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/nodestone-sys",
+    "crates/nodestone-core",
+    "crates/nodestone-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.74"
+license = "Apache-2.0"
+repository = "https://github.com/NodeStoneDev/NodeStoneClient"
+authors = ["Nodestone contributors"]
+
+[workspace.dependencies]
+nodestone-sys = { path = "crates/nodestone-sys" }
+nodestone-core = { path = "crates/nodestone-core" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+clap = { version = "4", features = ["derive"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

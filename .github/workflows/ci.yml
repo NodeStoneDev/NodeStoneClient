@@ -1,0 +1,87 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  # Prebuilt native layer (nodestone.dll + DLL closure + headers + CA bundle)
+  # published by NodeStoneSDK's native-release workflow.
+  NATIVE_BUNDLE_URL: https://github.com/NodeStoneDev/NodeStoneSDK/releases/download/native-v0.1.0/nodestone-native-windows-x64.zip
+
+jobs:
+  windows:
+    name: build & test (windows x86_64)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable, gnu)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+          components: rustfmt, clippy
+
+      - name: Install MSYS2 gcc (gnu link target)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            unzip
+
+      - name: Fetch prebuilt native bundle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Invoke-WebRequest -Uri "$env:NATIVE_BUNDLE_URL" -OutFile native.zip
+          Expand-Archive -Path native.zip -DestinationPath "$env:GITHUB_WORKSPACE/sdk-src"
+          # The archive contains a top-level nodestone-native-windows-x64/ directory.
+          $inner = Get-ChildItem "$env:GITHUB_WORKSPACE/sdk-src" -Directory | Select-Object -First 1
+          Move-Item $inner.FullName "$env:GITHUB_WORKSPACE/sdk"
+          Get-ChildItem "$env:GITHUB_WORKSPACE/sdk/bin" | Select-Object Name
+
+      - name: Configure native env
+        shell: bash
+        run: |
+          echo "NODESTONE_SDK_DIR=$GITHUB_WORKSPACE/sdk" >> "$GITHUB_ENV"
+          echo "NODESTONE_CA_BUNDLE=$GITHUB_WORKSPACE/sdk/bin/ca-bundle.crt" >> "$GITHUB_ENV"
+          echo "C:/msys64/ucrt64/bin" >> "$GITHUB_PATH"
+          echo "$GITHUB_WORKSPACE/sdk/bin" >> "$GITHUB_PATH"
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: fmt
+        run: cargo fmt --all -- --check
+
+      - name: clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: build
+        run: cargo build --workspace --release --target x86_64-pc-windows-gnu
+
+      - name: unit tests
+        run: cargo test --workspace --release --target x86_64-pc-windows-gnu
+
+      - name: smoke test (real manifest fetch)
+        run: |
+          export NODESTONE_DATA_DIR="$RUNNER_TEMP/nodestone-data"
+          ./target/x86_64-pc-windows-gnu/release/nodestone.exe version
+          ./target/x86_64-pc-windows-gnu/release/nodestone.exe manifest
+          ./target/x86_64-pc-windows-gnu/release/nodestone.exe list

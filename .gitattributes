@@ -1,0 +1,12 @@
+# Normalize line endings: store LF in the repo, work with native on checkout.
+* text=auto eol=lf
+
+# Binary-ish files that must not be line-ending converted.
+*.exe binary
+*.dll binary
+*.lib binary
+*.a binary
+*.zip binary
+*.crt binary
+*.png binary
+*.ico binary
