@@ -123,6 +123,53 @@ jobs:
           echo "--- bundle sdk/lib ---"
           ls -la sdk/lib
 
+      # The bundle ships dependency .so files under their versioned filenames
+      # (e.g. libcurl.so.4.7.0) but does NOT include the SONAME symlink the loader
+      # looks up (libcurl.so.4). Without these links the loader falls back to the
+      # *system* copy (which may need a newer OpenSSL than the bundle ships) and
+      # the binary fails to start. Create them so sdk/lib is a complete closure.
+      - name: Link bundle SONAMEs
+        run: |
+          set -euo pipefail
+          python3 - sdk/lib <<'PY'
+          import os, struct, sys
+          def elf_soname(path):
+              with open(path, "rb") as f:
+                  data = f.read()
+              if data[:4] != b"\x7fELF" or data[4] != 2:
+                  return None
+              endian = "<" if data[5] == 1 else ">"
+              e = struct.unpack_from(endian + "16sHHIQQQIHHHHHH", data, 0)
+              shoff, shentsize, shnum = e[6], e[11], e[12]
+              shs = [struct.unpack_from(endian + "IIQQQQIIQQ", data, shoff + i * shentsize) for i in range(shnum)]
+              for sh in shs:
+                  if sh[1] == 6:  # SHT_DYNAMIC
+                      strtab = shs[sh[6]]; str_off = strtab[4]; off, size = sh[4], sh[5]
+                      for j in range(size // 16):
+                          tag, val = struct.unpack_from(endian + "QQ", data, off + j * 16)
+                          if tag == 0:
+                              break
+                          if tag == 14:  # DT_SONAME
+                              end = data.find(b"\x00", str_off + val)
+                              return data[str_off + val:end].decode()
+              return None
+          lib = sys.argv[1]
+          for name in sorted(os.listdir(lib)):
+              if ".so" not in name:
+                  continue
+              p = os.path.join(lib, name)
+              if os.path.islink(p) or not os.path.isfile(p):
+                  continue
+              so = elf_soname(p)
+              if so and so != name:
+                  link = os.path.join(lib, so)
+                  if not os.path.exists(link):
+                      os.symlink(name, link)
+                      print(f"soname link {so} -> {name}")
+          PY
+          echo "--- sdk/lib after SONAME links ---"
+          ls sdk/lib | grep -E 'libcurl|libssl|libcrypto' || true
+
       - name: Configure native env
         run: |
           echo "NODESTONE_SDK_DIR=$GITHUB_WORKSPACE/sdk" >> "$GITHUB_ENV"
