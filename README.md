@@ -115,7 +115,8 @@ nodestone daemon --name minecraft-1.21-full --refresh-interval 300 --no-download
 
 ## CI / 发布
 
-* `.github/workflows/ci.yml`：轻量 CI，`windows-latest` + `ubuntu-latest` 矩阵。下载对应平台的 NodeStoneSDK 预构建原生包，跑 Rust 侧 `fmt` / `clippy -D warnings` / `build` / `test` / 冒烟；Linux 额外校验 `$ORIGIN` rpath 并按发布布局（补 SONAME 符号链接、不设 `LD_LIBRARY_PATH`）做一次运行时冒烟。
+* `.github/native-tag`：**唯一**指定配套原生包的版本，单行内容形如 `native-v0.1.4`。`ci.yml` 与 `release.yml` 都从这里读，切原生包只改这一个文件，不会出现两个工作流版本不一致。
+* `.github/workflows/ci.yml`：轻量 CI，`windows-latest` + `ubuntu-latest` 矩阵。下载对应平台的 NodeStoneSDK 预构建原生包，**先比对 release 上的 `.sha256` 再解包**，然后跑 Rust 侧 `fmt` / `clippy -D warnings` / `build` / `test` / 冒烟；Linux 额外校验 `$ORIGIN` rpath 并按发布布局（补 SONAME 符号链接、不设 `LD_LIBRARY_PATH`）做一次运行时冒烟。
 * `.github/workflows/release.yml`：打 `v*` tag 时构建 release 产物，同一 release 下发布两份：
   * `nodestone-<版本>-windows-x64.zip`（exe + DLL 闭包 + ca-bundle + 头文件）
   * `nodestone-<版本>-linux-x64.tar.gz`（`nodestone` + 完整 `.so` 闭包 + SONAME 符号链接 + ca-bundle + 头文件 + README）
@@ -123,7 +124,7 @@ nodestone daemon --name minecraft-1.21-full --refresh-interval 300 --no-download
 
 > 两份产物先 `gh release view || gh release create` 再 `gh release upload --clobber`，Windows / Linux 两个 job 并发安全。
 >
-> 完整（从源码编译 libtorrent + SDK）的 CI 暂缓，待后续补齐。
+> 原生层（魔改 libtorrent + SDK）不在本仓库 CI 里验证。它的验证点在 `libtorrent-ns` 的 `Nodestone` 工作流与 NodeStoneSDK 的 `ci.yml`；本仓库只负责在原生包版本切换时对齐 ABI。
 
 ## 许可
 

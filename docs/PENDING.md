@@ -9,6 +9,8 @@
 
 后续要补一条「完整 CI」：在 CI 里直接从源码编译 libtorrent-ns（分支 `NS`，已内置 ns-schemes/ns-mirrors 补丁）+ NodeStoneSDK，再构建本客户端。可参考 NodeStoneSDK 的 `.github/workflows/native-release.yml` 的构建步骤。
 
+现状补充：原生层已有两处自动化回归——`libtorrent-ns` 的 `Nodestone` 工作流（双平台 `asserts=ON` 构建 + `test_nodestone` 等套件）与 NodeStoneSDK 的 `ci.yml`（从源码整链重编 + `ctest`）。本仓库缺的是「客户端与当前原生头文件 ABI 是否对齐」这一环：`.github/native-tag` 指向的原生包一旦落后于 Rust 侧的 `NodestoneOptions` 镜像，结构体布局错位不会编译报错，只会在运行时读到坏指针（2026-11-30 的 `manifest` 段错误即此类）。
+
 ## P-2 Linux 预编译产物（已接入）
 
 已接入（`native-v0.1.1` 起）：
