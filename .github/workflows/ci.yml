@@ -14,7 +14,7 @@ env:
   # Prebuilt native layer (NodeStoneSDK shared libs + closure + headers + CA bundle)
   # published by NodeStoneSDK's native-release workflow. Bump this one tag to keep
   # both platforms in sync.
-  NATIVE_TAG: native-v0.1.2
+  NATIVE_TAG: native-v0.1.3
 
 jobs:
   windows:
