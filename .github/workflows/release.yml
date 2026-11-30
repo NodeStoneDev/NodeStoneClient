@@ -1,11 +1,14 @@
 name: release
 
 # Publishes prebuilt binary bundles for each `v*` tag:
-#   * nodestone-<ver>-windows-x64.zip   (nodestone.exe + native DLL closure + CA + headers)
-#   * nodestone-<ver>-linux-x64.tar.gz  (nodestone + native .so closure + CA + headers + README)
+#   * nodestone-<ver>-windows-x64.zip   (nodestone.exe + native DLL closure + headers)
+#   * nodestone-<ver>-linux-x64.tar.gz  (nodestone + native .so closure + headers + README)
 # plus a matching .sha256 for each archive. Both platform jobs publish to the SAME
 # release; they race-safely create-or-reuse it (`gh release view || gh release
 # create`) and then `gh release upload --clobber` their own assets.
+#
+# A ca-bundle.crt is copied when the bundle ships one, and skipped when it does
+# not: SDK 0.2.0 verifies TLS against the system trust store.
 #
 # The native layer comes from NodeStoneSDK's prebuilt `native-v*` release, so these
 # jobs only build the Rust workspace. The tag to build against lives in
@@ -87,13 +90,15 @@ jobs:
           mkdir -p "$OUT"
           cp target/x86_64-pc-windows-gnu/release/nodestone.exe "$OUT/"
           cp sdk/bin/*.dll "$OUT/"
-          cp sdk/bin/ca-bundle.crt "$OUT/"
+          # Optional since SDK 0.2.0: the bundle may carry no CA bundle at all.
+          cp sdk/bin/ca-bundle.crt "$OUT/" 2>/dev/null || true
           cp sdk/include/nodestone/*.h "$OUT/" 2>/dev/null || true
           cat > "$OUT/README.txt" <<EOF
           nodestone ${VERSION} (Windows x86_64)
 
           Run: nodestone.exe --help
-          The DLLs in this folder, and ca-bundle.crt, must stay next to nodestone.exe.
+          The DLLs in this folder must stay next to nodestone.exe. A ca-bundle.crt,
+          when present, is used in addition to the system trust store.
 
           Commands: version, manifest, list, download, seed, status, daemon
           Docs: https://github.com/NodeStoneDev/NodeStoneClient
@@ -175,7 +180,11 @@ jobs:
       - name: Configure native env
         run: |
           echo "NODESTONE_SDK_DIR=$GITHUB_WORKSPACE/sdk" >> "$GITHUB_ENV"
-          echo "NODESTONE_CA_BUNDLE=$GITHUB_WORKSPACE/sdk/lib/ca-bundle.crt" >> "$GITHUB_ENV"
+          # Optional override only: the SDK verifies TLS against the system trust
+          # store, so a bundle that is not shipped must not fail the build.
+          if [ -f "$GITHUB_WORKSPACE/sdk/lib/ca-bundle.crt" ]; then
+            echo "NODESTONE_CA_BUNDLE=$GITHUB_WORKSPACE/sdk/lib/ca-bundle.crt" >> "$GITHUB_ENV"
+          fi
 
       - name: Build release binary
         run: cargo build --workspace --release --target "$RUST_TARGET"
@@ -200,7 +209,8 @@ jobs:
           # bundle's own symlinks; the python pass below fills in the SONAME
           # symlinks the bundle does not ship.
           cp -a sdk/lib/*.so* "$OUT/"
-          cp sdk/lib/ca-bundle.crt "$OUT/"
+          # Optional since SDK 0.2.0 (system trust store is the default).
+          cp sdk/lib/ca-bundle.crt "$OUT/" 2>/dev/null || true
           cp sdk/include/nodestone/*.h "$OUT/" 2>/dev/null || true
 
           # Create a SONAME symlink for every ELF .so whose DT_SONAME differs from
@@ -264,8 +274,9 @@ jobs:
             * x86_64 Linux
             * glibc >= 2.35 (built on Ubuntu 22.04). glibc itself is NOT bundled.
 
-          If you relocate only the binary, keep every *.so* file and ca-bundle.crt
-          beside it, or point LD_LIBRARY_PATH at the directory holding them.
+          If you relocate only the binary, keep every *.so* file beside it, or point
+          LD_LIBRARY_PATH at the directory holding them. A ca-bundle.crt, when
+          present, is used in addition to the system trust store.
 
           Commands: version, manifest, list, download, seed, status, daemon
           Docs: https://github.com/NodeStoneDev/NodeStoneClient

@@ -1,12 +1,18 @@
 //! Links the Nodestone SDK C ABI and stages its runtime libraries next to the
 //! binary.
 //!
-//! * Windows: stages the `nodestone.dll` + dependency DLL closure into the target
+//! * Windows: stages every `.dll` the bundle ships in `bin/` into the target
 //!   `deps` dir so `cargo run`/`cargo test` work without a manual PATH edit.
-//! * Linux: links `libnodestone.so` from the bundle's `lib/` dir and expects the
-//!   runtime `.so` closure to sit beside the executable (rpath `$ORIGIN`, set on
-//!   the CLI binary) or to be reachable via `LD_LIBRARY_PATH=<bundle>/lib`. No
-//!   Windows DLLs are touched.
+//! * Linux: links `libnodestone.so` from the bundle's `lib/` dir and stages the
+//!   bundle's `.so` closure into the target `deps` dir; at release time the
+//!   closure also sits beside the executable (rpath `$ORIGIN`, set on the CLI
+//!   binary) or is reachable via `LD_LIBRARY_PATH=<bundle>/lib`. No Windows DLLs
+//!   are touched.
+//!
+//! The runtime set is *whatever the bundle contains* — see `stage_runtime_libs`.
+//! No library names are enumerated here: the SDK's dependency closure changes
+//! with its internals (e.g. dropping libcurl for Boost.Beast), and a client that
+//! pins yesterday's closure silently ships a broken package tomorrow.
 //!
 //! Resolution order for the SDK directory (`NODESTONE_SDK_DIR` wins):
 //!   1. `$NODESTONE_SDK_DIR`            — explicit override
@@ -20,6 +26,11 @@
 //! test/example executables by writing `cargo:rustc-link-search` for the SDK and
 //! its dependency directories, and by staging DLLs into `OUT_DIR/../deps` so
 //! `cargo run`/`cargo test` can load them without a manual PATH edit.
+//!
+//! `ca-bundle.crt` is no longer part of the contract: the SDK verifies TLS
+//! against the system trust store by default and only uses a bundle when one is
+//! present, so a bundle that is absent is staged as "nothing to copy", never as
+//! an error.
 //!
 //! Nothing here panics on a missing optional piece: a clear `cargo:warning` tells
 //! the user what to set, and the link ultimately fails with the SDK recipe.
@@ -61,12 +72,17 @@ fn main() {
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
 
     if target_os == "windows" {
-        // Windows: stage runtime DLLs so tests/examples can load them.
-        let dll_dirs = candidate_runtime_dirs(&sdk_dir, &repo_root);
-        for dir in &dll_dirs {
+        // Windows: stage runtime DLLs so tests/examples can load them. The import
+        // library is usually `lib/`; `bin/` must be on the search path too because
+        // MSYS2 gcc accepts the DLL itself in place of a `.dll.a`.
+        for dir in candidate_runtime_dirs(&sdk_dir, &repo_root) {
             println!("cargo:rustc-link-search=native={}", dir.display());
         }
-        stage_windows_runtime(&dll_dirs, &sdk_dir);
+        stage_runtime_libs(
+            &sdk_dir,
+            &sdk_runtime_candidates(&sdk_dir),
+            LibraryKind::Windows,
+        );
 
         // The gnu toolchain supplies the C runtime; these are the Win32 system
         // libs the C ABI actually references.
@@ -91,9 +107,12 @@ fn main() {
                 sdk_dir.display()
             );
         }
-        // The runtime `.so` closure is resolved next to the executable at runtime
-        // (rpath `$ORIGIN` on the CLI binary) or via LD_LIBRARY_PATH=<bundle>/lib.
-        // Nothing is copied here: a staged copy would go stale after an SDK bump.
+        // Stage the bundle's `.so` closure into target/<profile>/deps so
+        // `cargo test`/`cargo run` can load it. The shipped layout still resolves
+        // the closure next to the executable (rpath `$ORIGIN`) or via
+        // LD_LIBRARY_PATH=<bundle>/lib.
+        let lib_candidates = sdk_runtime_candidates(&sdk_dir);
+        stage_runtime_libs(&sdk_dir, &lib_candidates, LibraryKind::Unix);
         println!("cargo:rerun-if-env-changed=LD_LIBRARY_PATH");
     }
 }
@@ -163,7 +182,11 @@ fn candidate_import_dirs(sdk_dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Directories that carry `nodestone.dll` and its dependency DLL closure.
+/// Directories that may carry `nodestone.dll` and its dependency DLL closure.
+///
+/// Only used for `cargo:rustc-link-search` on Windows; staging no longer reads
+/// from these (see `stage_runtime_libs`), so this list can stay generous without
+/// turning into a package contract.
 fn candidate_runtime_dirs(sdk_dir: &Path, repo_root: &Path) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
     let mut push = |p: PathBuf| {
@@ -186,112 +209,191 @@ fn candidate_runtime_dirs(sdk_dir: &Path, repo_root: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Copy the runtime DLLs into `OUT_DIR/../deps` (next to built exes) and every
-/// missing dependency directory's DLLs there too, so `cargo run` works.
-fn stage_windows_runtime(dll_dirs: &[PathBuf], sdk_dir: &Path) {
+/// Directories *inside* the SDK to stage runtime libraries from, in preference
+/// order: a prebuilt bundle's `bin/` then `lib/`, then an SDK build tree.
+///
+/// Deliberately limited to the SDK directory. The broader link-search list in
+/// `candidate_runtime_dirs` includes ambient developer locations (MSYS2, a local
+/// libtorrent build); staging from those would silently substitute a different
+/// DLL set for the one the bundle actually ships, which is exactly the mistake
+/// this code exists to prevent.
+fn sdk_runtime_candidates(sdk_dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for rel in ["bin", "lib", "lib64", "build", ""] {
+        let dir = if rel.is_empty() {
+            sdk_dir.to_path_buf()
+        } else {
+            sdk_dir.join(rel)
+        };
+        if dir.is_dir() && !out.contains(&dir) {
+            out.push(dir);
+        }
+    }
+    out
+}
+
+/// Which runtime library flavour a bundle directory carries.
+#[derive(Clone, Copy)]
+enum LibraryKind {
+    /// Windows: every `.dll` in the bundle's `bin/`.
+    Windows,
+    /// Unix: every `.so` / `.so.<version>` in the bundle's `lib/`, symlinks included.
+    Unix,
+}
+
+impl LibraryKind {
+    fn matches(self, name: &str) -> bool {
+        match self {
+            // `.dll` bundles never ship symlinks; Windows lookup is case-insensitive.
+            LibraryKind::Windows => name.to_ascii_lowercase().ends_with(".dll"),
+            // `.so` symlinks matter: a bundle ships `libfoo.so.4 -> libfoo.so.4.7.0`
+            // because that is the name recorded in DT_NEEDED.
+            LibraryKind::Unix => name.contains(".so"),
+        }
+    }
+
+    fn describe(self) -> &'static str {
+        match self {
+            LibraryKind::Windows => "Windows DLL",
+            LibraryKind::Unix => "Linux .so",
+        }
+    }
+}
+
+/// Copy the bundle's runtime libraries into `target/<profile>/deps` so
+/// `cargo run` / `cargo test` load the bundle's copies instead of whatever the
+/// ambient PATH / LD_LIBRARY_PATH happens to resolve.
+///
+/// The set is defined by *what the bundle contains*, never by a name list. The
+/// SDK's dependency closure changes with its internals — 0.2.0 drops libcurl and
+/// with it libzstd/libssh2/libpsl/libidn2/libunistring/libiconv/libintl/
+/// libnghttp2/libnghttp3/libngtcp2/libbrotli/zlib1 — so an enumerated list would
+/// keep staging a closure the SDK no longer ships and silently miss the new one.
+///
+/// `candidates` are tried in order and the first directory that holds any
+/// matching library wins, so a prebuilt bundle (`bin/`, `lib/`) and an SDK build
+/// tree (`build/`, the dir itself) both work without naming anything.
+fn stage_runtime_libs(sdk_dir: &Path, candidates: &[PathBuf], kind: LibraryKind) {
     let Ok(out_dir) = std::env::var("OUT_DIR") else {
         return;
     };
-    let out_dir = PathBuf::from(out_dir);
     // OUT_DIR = target/<profile>/build/<pkg>-<hash>/out. The binaries that load
-    // these DLLs live in target/<profile>/deps, a sibling of `build`, so walk up
-    // to `build` and take its parent rather than counting ancestors: counting is
-    // what put them in build/deps, where only PATH could have saved us.
-    let Some(profile_dir) = out_dir
+    // these libraries live in target/<profile>/deps, a sibling of `build`, so walk
+    // up to `build` and take its parent rather than counting ancestors: counting
+    // is what put them in build/deps, where only PATH could have saved us.
+    let Some(profile_dir) = PathBuf::from(&out_dir)
         .ancestors()
         .find(|p| p.file_name().is_some_and(|n| n == "build"))
-        .and_then(|build| build.parent())
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
     else {
         return;
     };
     let target_deps = profile_dir.join("deps");
     let _ = std::fs::create_dir_all(&target_deps);
 
-    // Preferred: a prebuilt native bundle under <sdk>/bin carries the complete,
-    // verified DLL closure (the fixed list below is only a dev-time fallback and
-    // can miss transitive deps such as curl's libngtcp2/libnghttp3/libiconv).
-    let bundle_bin = sdk_dir.join("bin");
-    let mut bundle_staged = false;
-    if bundle_bin.is_dir() {
-        if let Ok(entries) = std::fs::read_dir(&bundle_bin) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if !path.is_file() {
-                    continue;
-                }
-                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                    continue;
-                };
-                let is_dll = name.to_ascii_lowercase().ends_with(".dll");
-                if !is_dll && name != "ca-bundle.crt" {
-                    continue;
-                }
-                let dest = target_deps.join(name);
-                if dest.is_file() {
-                    bundle_staged = true;
-                    continue;
-                }
-                if std::fs::copy(&path, &dest).is_ok() {
-                    bundle_staged = true;
-                }
-            }
-        }
-    }
-    if bundle_staged {
-        println!(
-            "cargo:warning=staged full DLL closure from bundle {}",
-            bundle_bin.display()
-        );
-        return;
-    }
+    let (lib_dir, names) = match pick_runtime_dir(candidates, kind) {
+        Some(found) => found,
+        // No candidate carries a single runtime library. That means
+        // NODESTONE_SDK_DIR points at something that is not a native bundle (a
+        // source checkout without a build, a typo, a bundle for the other
+        // platform). Fail the build: returning quietly would defer the failure to
+        // an unhelpful "library not found" at run time and the log would read
+        // like a success.
+        None => panic!(
+            "no runtime libraries ({}) found in any of [{}] for NODESTONE_SDK_DIR={}: it is not a \
+             native bundle. Point it at a prebuilt bundle (bin/ on Windows, lib/ on Linux) or at an \
+             SDK build tree.",
+            kind.describe(),
+            candidates
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", "),
+            sdk_dir.display()
+        ),
+    };
 
-    let wanted = [
-        "nodestone.dll",
-        "libtorrent-rasterbar.dll",
-        "libgcc_s_seh-1.dll",
-        "libstdc++-6.dll",
-        "libwinpthread-1.dll",
-        "libcrypto-3-x64.dll",
-        "libssl-3-x64.dll",
-        "libcurl-4.dll",
-        "libsqlite3-0.dll",
-        "libzstd.dll",
-        "zlib1.dll",
-        "libbrotlidec.dll",
-        "libbrotlicommon.dll",
-        "libidn2-0.dll",
-        "libnghttp2-14.dll",
-        "libnghttp3-9.dll",
-        "libngtcp2-16.dll",
-        "libngtcp2_crypto_ossl-0.dll",
-        "libiconv-2.dll",
-        "libintl-8.dll",
-        "libunistring-5.dll",
-        "libssh2-1.dll",
-        "libpsl-5.dll",
-        "ca-bundle.crt",
-    ];
-
-    for name in wanted {
-        // Skip if already staged.
+    let mut staged = 0usize;
+    for name in &names {
+        let src = lib_dir.join(name);
         let dest = target_deps.join(name);
-        if dest.is_file() {
+        // Already staged (earlier build, or another crate's build script): leave
+        // that copy — and any `.so` SONAME symlink pointing at it — untouched.
+        if dest.exists() {
             continue;
         }
-        for dir in dll_dirs {
-            let src = dir.join(name);
-            if src.is_file() {
-                if std::fs::copy(&src, &dest).is_ok() {
-                    println!("cargo:warning=staged {} from {}", name, dir.display());
-                }
-                break;
-            }
+        // `symlink_metadata` rather than `metadata`: a bundle `.so` is usually a
+        // symlink to its versioned file, and `fs::copy` would follow it and
+        // flatten the link the loader needs by name.
+        let Ok(meta) = std::fs::symlink_metadata(&src) else {
+            continue;
+        };
+        let copied = if meta.file_type().is_symlink() {
+            copy_symlink(&src, &dest).is_ok()
+        } else if meta.is_file() {
+            std::fs::copy(&src, &dest).is_ok()
+        } else {
+            false
+        };
+        if copied {
+            staged += 1;
         }
     }
 
-    // Also stage whatever ca bundle the SDK ships (best effort).
-    let sdk_ca = sdk_dir.join("ca-bundle.crt");
-    if sdk_ca.is_file() {
-        let _ = std::fs::copy(&sdk_ca, target_deps.join("ca-bundle.crt"));
+    println!(
+        "cargo:warning=staged {} of {} {} file(s) from {} into {}",
+        staged,
+        names.len(),
+        kind.describe(),
+        lib_dir.display(),
+        target_deps.display()
+    );
+
+    // The CA bundle is optional by design: 0.2.0 verifies TLS against the system
+    // trust store and only consults a bundle when one is present. Stage it when
+    // the bundle carries one, copy nothing and report nothing when it does not.
+    for ca in [lib_dir.join("ca-bundle.crt"), sdk_dir.join("ca-bundle.crt")] {
+        if !ca.is_file() {
+            continue;
+        }
+        let dest = target_deps.join("ca-bundle.crt");
+        if !dest.is_file() && std::fs::copy(&ca, &dest).is_ok() {
+            println!("cargo:warning=staged ca-bundle.crt from {}", ca.display());
+        }
+        break;
     }
+}
+
+/// First candidate directory that actually contains runtime libraries, with the
+/// sorted names to stage from it.
+fn pick_runtime_dir(candidates: &[PathBuf], kind: LibraryKind) -> Option<(PathBuf, Vec<String>)> {
+    for dir in candidates {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        let mut names: Vec<String> = entries
+            .flatten()
+            .filter_map(|e| e.file_name().to_str().map(str::to_owned))
+            .filter(|n| kind.matches(n) && dir.join(n).is_file())
+            .collect();
+        if names.is_empty() {
+            continue;
+        }
+        names.sort();
+        return Some((dir.clone(), names));
+    }
+    None
+}
+
+/// Reproduce a symlink at `dest` pointing where `src` points.
+#[cfg(unix)]
+fn copy_symlink(src: &Path, dest: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(std::fs::read_link(src)?, dest)
+}
+
+/// Windows bundles ship no symlinks; copy the bytes so the name still resolves.
+#[cfg(not(unix))]
+fn copy_symlink(src: &Path, dest: &Path) -> std::io::Result<()> {
+    std::fs::copy(src, dest).map(|_| ())
 }
