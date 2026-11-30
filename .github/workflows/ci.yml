@@ -10,12 +10,6 @@ on:
 permissions:
   contents: read
 
-env:
-  # Prebuilt native layer (NodeStoneSDK shared libs + closure + headers + CA bundle)
-  # published by NodeStoneSDK's native-release workflow. Bump this one tag to keep
-  # both platforms in sync.
-  NATIVE_TAG: native-v0.1.3
-
 jobs:
   windows:
     name: build & test (windows x86_64)
@@ -41,13 +35,27 @@ jobs:
             mingw-w64-ucrt-x86_64-gcc
             unzip
 
+      # The prebuilt native layer (NodeStoneSDK shared libs + closure + headers +
+      # CA bundle) comes from NodeStoneSDK's native-release workflow. Its tag is
+      # read from .github/native-tag so both platforms, and this file and
+      # release.yml, can never disagree about which bundle they built against.
       - name: Fetch prebuilt native bundle
         shell: pwsh
-        env:
-          NATIVE_BUNDLE_URL: https://github.com/NodeStoneDev/NodeStoneSDK/releases/download/${{ env.NATIVE_TAG }}/nodestone-native-windows-x64.zip
         run: |
           $ErrorActionPreference = "Stop"
-          Invoke-WebRequest -Uri "$env:NATIVE_BUNDLE_URL" -OutFile native.zip
+          $tag = (Get-Content .github/native-tag -Raw).Trim()
+          $base = "https://github.com/NodeStoneDev/NodeStoneSDK/releases/download/$tag"
+          Invoke-WebRequest -Uri "$base/nodestone-native-windows-x64.zip" -OutFile native.zip
+          Invoke-WebRequest -Uri "$base/nodestone-native-windows-x64.zip.sha256" -OutFile native.zip.sha256
+          # Verify before unpacking: the archive carries a DLL closure that is
+          # loaded into this process, so a truncated or swapped download must fail
+          # here rather than produce a confusing link error later.
+          $expected = ((Get-Content native.zip.sha256 -Raw).Trim() -split '\s+')[0].ToLower()
+          $actual = (Get-FileHash native.zip -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne $expected) {
+            throw "native bundle sha256 mismatch: expected $expected, got $actual"
+          }
+          Write-Host "native bundle $tag sha256 $actual"
           Expand-Archive -Path native.zip -DestinationPath "$env:GITHUB_WORKSPACE/sdk-src"
           # The archive contains a top-level nodestone-native-windows-x64/ directory.
           $inner = Get-ChildItem "$env:GITHUB_WORKSPACE/sdk-src" -Directory | Select-Object -First 1
@@ -108,12 +116,21 @@ jobs:
 
       # The FFI layer comes from the prebuilt bundle, so no C++ build deps are
       # needed — only a working C linker, which ubuntu-latest provides.
+      # Tag source and hash check are the same as the Windows job above.
       - name: Fetch prebuilt native bundle
-        env:
-          NATIVE_BUNDLE_URL: https://github.com/NodeStoneDev/NodeStoneSDK/releases/download/${{ env.NATIVE_TAG }}/nodestone-native-linux-x64.tar.gz
         run: |
           set -euo pipefail
-          curl -fL -o native.tar.gz "$NATIVE_BUNDLE_URL"
+          tag="$(cat .github/native-tag)"
+          base="https://github.com/NodeStoneDev/NodeStoneSDK/releases/download/$tag"
+          curl -fsSL -o native.tar.gz "$base/nodestone-native-linux-x64.tar.gz"
+          curl -fsSL -o native.tar.gz.sha256 "$base/nodestone-native-linux-x64.tar.gz.sha256"
+          expected="$(awk '{print $1}' native.tar.gz.sha256)"
+          actual="$(sha256sum native.tar.gz | awk '{print $1}')"
+          if [ "$actual" != "$expected" ]; then
+            echo "ERROR: native bundle sha256 mismatch: expected $expected, got $actual"
+            exit 1
+          fi
+          echo "native bundle $tag sha256 $actual"
           mkdir -p sdk-src
           tar -xzf native.tar.gz -C sdk-src
           inner="$(find sdk-src -maxdepth 1 -mindepth 1 -type d | head -n1)"

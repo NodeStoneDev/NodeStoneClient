@@ -8,8 +8,9 @@ name: release
 # create`) and then `gh release upload --clobber` their own assets.
 #
 # The native layer comes from NodeStoneSDK's prebuilt `native-v*` release, so these
-# jobs only build the Rust workspace. Bump `NATIVE_TAG` below to move both platforms
-# to a newer native SDK in lockstep.
+# jobs only build the Rust workspace. The tag to build against lives in
+# .github/native-tag (one line, no comments), which CI reads too, so the two
+# workflows can never disagree about which bundle they used.
 #
 # glibc floor: the Linux bundle is built on ubuntu-22.04 (glibc 2.35), so this job
 # also pins `ubuntu-22.04` to keep the produced binary's glibc requirement at
@@ -23,9 +24,6 @@ on:
 
 permissions:
   contents: write
-
-env:
-  NATIVE_TAG: native-v0.1.3
 
 jobs:
   windows:
@@ -54,11 +52,20 @@ jobs:
 
       - name: Fetch prebuilt native bundle
         shell: pwsh
-        env:
-          NATIVE_BUNDLE_URL: https://github.com/NodeStoneDev/NodeStoneSDK/releases/download/${{ env.NATIVE_TAG }}/nodestone-native-windows-x64.zip
         run: |
           $ErrorActionPreference = "Stop"
-          Invoke-WebRequest -Uri "$env:NATIVE_BUNDLE_URL" -OutFile native.zip
+          $tag = (Get-Content .github/native-tag -Raw).Trim()
+          $base = "https://github.com/NodeStoneDev/NodeStoneSDK/releases/download/$tag"
+          Invoke-WebRequest -Uri "$base/nodestone-native-windows-x64.zip" -OutFile native.zip
+          Invoke-WebRequest -Uri "$base/nodestone-native-windows-x64.zip.sha256" -OutFile native.zip.sha256
+          # A released bundle must be byte-identical to the one its own .sha256
+          # describes before it is allowed to become part of a client release.
+          $expected = ((Get-Content native.zip.sha256 -Raw).Trim() -split '\s+')[0].ToLower()
+          $actual = (Get-FileHash native.zip -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne $expected) {
+            throw "native bundle sha256 mismatch: expected $expected, got $actual"
+          }
+          Write-Host "native bundle $tag sha256 $actual"
           Expand-Archive -Path native.zip -DestinationPath "$env:GITHUB_WORKSPACE/sdk-src"
           $inner = Get-ChildItem "$env:GITHUB_WORKSPACE/sdk-src" -Directory | Select-Object -First 1
           Move-Item $inner.FullName "$env:GITHUB_WORKSPACE/sdk"
@@ -146,11 +153,19 @@ jobs:
           targets: x86_64-unknown-linux-gnu
 
       - name: Fetch prebuilt native bundle
-        env:
-          NATIVE_BUNDLE_URL: https://github.com/NodeStoneDev/NodeStoneSDK/releases/download/${{ env.NATIVE_TAG }}/nodestone-native-linux-x64.tar.gz
         run: |
           set -euo pipefail
-          curl -fL -o native.tar.gz "$NATIVE_BUNDLE_URL"
+          tag="$(cat .github/native-tag)"
+          base="https://github.com/NodeStoneDev/NodeStoneSDK/releases/download/$tag"
+          curl -fsSL -o native.tar.gz "$base/nodestone-native-linux-x64.tar.gz"
+          curl -fsSL -o native.tar.gz.sha256 "$base/nodestone-native-linux-x64.tar.gz.sha256"
+          expected="$(awk '{print $1}' native.tar.gz.sha256)"
+          actual="$(sha256sum native.tar.gz | awk '{print $1}')"
+          if [ "$actual" != "$expected" ]; then
+            echo "ERROR: native bundle sha256 mismatch: expected $expected, got $actual"
+            exit 1
+          fi
+          echo "native bundle $tag sha256 $actual"
           mkdir -p sdk-src
           tar -xzf native.tar.gz -C sdk-src
           inner="$(find sdk-src -maxdepth 1 -mindepth 1 -type d | head -n1)"

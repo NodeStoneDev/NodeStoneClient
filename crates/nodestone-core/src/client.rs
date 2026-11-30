@@ -93,6 +93,8 @@ impl Client {
         unsafe { sys::nodestone_options_init(&mut opts) };
         opts.enable_dht = tri_state(config.options.enable_dht);
         opts.enable_lsd = tri_state(config.options.enable_lsd);
+        opts.max_web_seed_connections = config.options.max_web_seed_connections;
+        opts.source_filter = config.options.source_filter.as_abi();
         opts.fail_fast = tri_state(config.options.fail_fast);
         opts.listen_port_start = config.options.listen_port_start;
         opts.listen_port_end = config.options.listen_port_end;

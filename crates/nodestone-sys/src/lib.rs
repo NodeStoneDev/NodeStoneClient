@@ -102,6 +102,10 @@ pub struct NodestoneOptions {
     pub extra_tracker_count: usize,
     pub enable_dht: c_int,
     pub enable_lsd: c_int,
+    /// Max concurrent HTTP web-seed connections per torrent (0 = SDK default).
+    pub max_web_seed_connections: c_int,
+    /// 0 = origin and mirrors, 1 = mirrors only, 2 = origin only.
+    pub source_filter: c_int,
     pub fail_fast: c_int,
     pub user_agent: *const c_char,
     pub client_id: *const c_char,
