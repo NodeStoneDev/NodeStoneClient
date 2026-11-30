@@ -35,10 +35,12 @@ jobs:
             mingw-w64-ucrt-x86_64-gcc
             unzip
 
-      # The prebuilt native layer (NodeStoneSDK shared libs + closure + headers +
-      # CA bundle) comes from NodeStoneSDK's native-release workflow. Its tag is
-      # read from .github/native-tag so both platforms, and this file and
-      # release.yml, can never disagree about which bundle they built against.
+      # The prebuilt native layer (NodeStoneSDK shared libs + closure + headers)
+      # comes from NodeStoneSDK's native-release workflow. Its tag is read from
+      # .github/native-tag so both platforms, and this file and release.yml, can
+      # never disagree about which bundle they built against.
+      # A ca-bundle.crt is optional since SDK 0.2.0: TLS verifies against the
+      # system trust store, and NODESTONE_CA_BUNDLE is only an override.
       - name: Fetch prebuilt native bundle
         shell: pwsh
         run: |
@@ -66,7 +68,11 @@ jobs:
         shell: bash
         run: |
           echo "NODESTONE_SDK_DIR=$GITHUB_WORKSPACE/sdk" >> "$GITHUB_ENV"
-          echo "NODESTONE_CA_BUNDLE=$GITHUB_WORKSPACE/sdk/bin/ca-bundle.crt" >> "$GITHUB_ENV"
+          # Optional override only: the SDK uses the system trust store by default,
+          # so an absent bundle is a supported configuration, not a broken one.
+          if [ -f "$GITHUB_WORKSPACE/sdk/bin/ca-bundle.crt" ]; then
+            echo "NODESTONE_CA_BUNDLE=$GITHUB_WORKSPACE/sdk/bin/ca-bundle.crt" >> "$GITHUB_ENV"
+          fi
           echo "C:/msys64/ucrt64/bin" >> "$GITHUB_PATH"
           echo "$GITHUB_WORKSPACE/sdk/bin" >> "$GITHUB_PATH"
 
@@ -185,12 +191,18 @@ jobs:
                       print(f"soname link {so} -> {name}")
           PY
           echo "--- sdk/lib after SONAME links ---"
-          ls sdk/lib | grep -E 'libcurl|libssl|libcrypto' || true
+          # Name-agnostic diagnostic: the closure changes with the SDK's internals
+          # (0.2.0 drops libcurl and its transitive tree). `|| true` because this
+          # step runs under `set -euo pipefail` and `head` closes the pipe early.
+          ls sdk/lib | head -n 30 || true
 
       - name: Configure native env
         run: |
           echo "NODESTONE_SDK_DIR=$GITHUB_WORKSPACE/sdk" >> "$GITHUB_ENV"
-          echo "NODESTONE_CA_BUNDLE=$GITHUB_WORKSPACE/sdk/lib/ca-bundle.crt" >> "$GITHUB_ENV"
+          # Optional override only (see the Windows job above).
+          if [ -f "$GITHUB_WORKSPACE/sdk/lib/ca-bundle.crt" ]; then
+            echo "NODESTONE_CA_BUNDLE=$GITHUB_WORKSPACE/sdk/lib/ca-bundle.crt" >> "$GITHUB_ENV"
+          fi
           # Runtime .so resolution for cargo run / the smoke test.
           echo "LD_LIBRARY_PATH=$GITHUB_WORKSPACE/sdk/lib" >> "$GITHUB_ENV"
 
@@ -244,7 +256,9 @@ jobs:
           mkdir -p "$STAGE"
           cp "$BIN" "$STAGE/"
           cp sdk/lib/*.so* "$STAGE/" 2>/dev/null || true
-          cp sdk/lib/ca-bundle.crt "$STAGE/"
+          # The bundle is not required to ship a CA bundle (system trust store is
+          # the default), and this step runs under `set -euo pipefail`.
+          cp sdk/lib/ca-bundle.crt "$STAGE/" 2>/dev/null || true
           # Create SONAME symlinks for every ELF .so so the dynamic loader can find
           # them by the names recorded in DT_NEEDED.
           python3 - "$STAGE" <<'PY'
