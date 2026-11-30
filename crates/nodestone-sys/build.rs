@@ -193,10 +193,18 @@ fn stage_windows_runtime(dll_dirs: &[PathBuf], sdk_dir: &Path) {
         return;
     };
     let out_dir = PathBuf::from(out_dir);
-    // OUT_DIR = target/<profile>/build/<pkg>-<hash>/out ; exes live in target/<profile>/deps.
-    let Some(target_deps) = out_dir.ancestors().nth(3).map(|p| p.join("deps")) else {
+    // OUT_DIR = target/<profile>/build/<pkg>-<hash>/out. The binaries that load
+    // these DLLs live in target/<profile>/deps, a sibling of `build`, so walk up
+    // to `build` and take its parent rather than counting ancestors: counting is
+    // what put them in build/deps, where only PATH could have saved us.
+    let Some(profile_dir) = out_dir
+        .ancestors()
+        .find(|p| p.file_name().is_some_and(|n| n == "build"))
+        .and_then(|build| build.parent())
+    else {
         return;
     };
+    let target_deps = profile_dir.join("deps");
     let _ = std::fs::create_dir_all(&target_deps);
 
     // Preferred: a prebuilt native bundle under <sdk>/bin carries the complete,
