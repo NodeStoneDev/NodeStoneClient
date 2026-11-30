@@ -31,7 +31,7 @@ crates/
 nodestone-native-windows-x64/
 ├── include/nodestone/*.h      # C ABI 头文件
 ├── lib/libnodestone.dll.a     # GNU 导入库
-└── bin/nodestone.dll + *.dll + ca-bundle.crt   # 运行时 DLL 闭包
+└── bin/*.dll                  # 运行时 DLL 闭包（+ ca-bundle.crt，可选）
 ```
 
 **Linux** — `nodestone-native-linux-x64.tar.gz`（同为 `native-v*` tag）：
@@ -42,8 +42,10 @@ nodestone-native-linux-x64/
 ├── lib/libnodestone.so*             # 共享库（SONAME libnodestone.so.0）
 ├── lib/libtorrent-rasterbar.so*     # 魔改 libtorrent
 ├── lib/*.so*                        # 自包含的非 glibc .so 闭包（$ORIGIN rpath）
-└── lib/ca-bundle.crt
+└── lib/ca-bundle.crt                # 可选
 ```
+
+> **CA 证书**：SDK 0.2.0 起**默认使用系统信任库**，不再需要随包分发 `ca-bundle.crt`，也不会再因为找不到 bundle 而抛 `CaBundleMissing(42)`。`NODESTONE_CA_BUNDLE` / `CURL_CA_BUNDLE` / `SSL_CERT_FILE` 保留为**可选覆盖**。实测（OpenSSL 3.6.2）：`SSL_CTX_set_default_verify_paths()` 给出 121 个锚点，追加 Windows `CertOpenSystemStoreA(0,"ROOT")` 的 59 个后合计 156；在完全没有上述环境变量、磁盘上也没有 `ca-bundle.crt` 的情况下，`example.com` / `github.com` / `letsencrypt.org` 均完成 TLS 1.3 握手。
 
 > 说明：Linux 包里的闭包 `.so` 大多**只带版本化文件名**（如 `libcurl.so.4.7.0`），其 ELF `SONAME` 是 `libcurl.so.4`，而包内**没有**对应的 `libcurl.so.4` 符号链接。若要把闭包随产物分发，需要自己按 `SONAME` 补建符号链接（release 打包脚本已自动完成）。
 
@@ -54,9 +56,9 @@ nodestone-native-linux-x64/
 3. 同级 checkout `../NodeStoneSDK`
 4. 同级 `NodeStoneSDK/build`
 
-**Windows**：命中原生包后，`build.rs` 会把运行时 DLL 闭包复制到目标目录，使 `cargo run` / 产物直接可运行（不再依赖系统 PATH 里的 MSYS2 DLL）。
+**Windows**：命中原生包后，`build.rs` 会把 `sdk/bin` 里的**所有** `.dll` 复制到目标目录（不做库名白名单），使 `cargo run` / 产物直接可运行（不再依赖系统 PATH 里的 MSYS2 DLL）。`ca-bundle.crt` 若存在则一并复制，不存在则跳过且不报错。若 `sdk/bin` 不存在或里面一个 DLL 都没有，`build.rs` 会直接**构建失败**并说明 `NODESTONE_SDK_DIR` 指错了——而不是静默产出一个运行期才炸的包。
 
-**Linux**：`build.rs` 链接 `sdk/lib/libnodestone.so`，不复制任何库；`nodestone` 可执行文件由 `crates/nodestone-cli/build.rs` 注入 `$ORIGIN` 的 `DT_RPATH`（`-Wl,--disable-new-dtags`，保证传递依赖也生效），因此把运行时 `.so` 闭包放在可执行文件同目录即可直接运行，无需 `LD_LIBRARY_PATH`。
+**Linux**：`build.rs` 链接 `sdk/lib/libnodestone.so`，并把 `sdk/lib` 里的 `.so` 闭包（含 SONAME 符号链接）复制到目标目录；`nodestone` 可执行文件由 `crates/nodestone-cli/build.rs` 注入 `$ORIGIN` 的 `DT_RPATH`（`-Wl,--disable-new-dtags`，保证传递依赖也生效），因此把运行时 `.so` 闭包放在可执行文件同目录即可直接运行，无需 `LD_LIBRARY_PATH`。
 
 ## 构建
 
@@ -67,14 +69,14 @@ nodestone-native-linux-x64/
 unzip nodestone-native-windows-x64.zip -d sdk-tmp
 mv sdk-tmp/nodestone-native-windows-x64 sdk
 cargo build --release --target x86_64-pc-windows-gnu
-# 产物：target/x86_64-pc-windows-gnu/release/nodestone.exe，需把 sdk/bin 的 DLL + ca-bundle.crt 放同目录
+# 产物：target/x86_64-pc-windows-gnu/release/nodestone.exe，需把 sdk/bin 的 DLL 放同目录（ca-bundle.crt 可选）
 
 # Linux
 mkdir -p sdk-tmp && tar -xzf nodestone-native-linux-x64.tar.gz -C sdk-tmp
 mv sdk-tmp/nodestone-native-linux-x64 sdk
 export NODESTONE_SDK_DIR="$PWD/sdk"
 cargo build --release --target x86_64-unknown-linux-gnu
-# 产物：target/x86_64-unknown-linux-gnu/release/nodestone，运行时把 sdk/lib 的 *.so* + ca-bundle.crt 放同目录
+# 产物：target/x86_64-unknown-linux-gnu/release/nodestone，运行时把 sdk/lib 的 *.so* 放同目录（ca-bundle.crt 可选）
 ```
 
 ## 使用
@@ -115,16 +117,18 @@ nodestone daemon --name minecraft-1.21-full --refresh-interval 300 --no-download
 
 ## CI / 发布
 
-* `.github/native-tag`：**唯一**指定配套原生包的版本，单行内容形如 `native-v0.1.4`。`ci.yml` 与 `release.yml` 都从这里读，切原生包只改这一个文件，不会出现两个工作流版本不一致。
-* `.github/workflows/ci.yml`：轻量 CI，`windows-latest` + `ubuntu-latest` 矩阵。下载对应平台的 NodeStoneSDK 预构建原生包，**先比对 release 上的 `.sha256` 再解包**，然后跑 Rust 侧 `fmt` / `clippy -D warnings` / `build` / `test` / 冒烟；Linux 额外校验 `$ORIGIN` rpath 并按发布布局（补 SONAME 符号链接、不设 `LD_LIBRARY_PATH`）做一次运行时冒烟。
+* `.github/native-tag`：**唯一**指定配套原生包的版本，单行内容形如 `native-v0.1.4`（0.2.0 发布后应改为 `native-v0.2.0`）。`ci.yml` 与 `release.yml` 都从这里读，切原生包只改这一个文件，不会出现两个工作流版本不一致。
+* `.github/workflows/ci.yml`：轻量 CI，`windows-latest` + `ubuntu-latest` 矩阵。下载对应平台的 NodeStoneSDK 预构建原生包，**先比对 release 上的 `.sha256` 再解包**，然后跑 Rust 侧 `fmt` / `clippy -D warnings` / `build` / `test` / 冒烟；Linux 额外校验 `$ORIGIN` rpath 并按发布布局（补 SONAME 符号链接、不设 `LD_LIBRARY_PATH`）做一次运行时冒烟。`NODESTONE_CA_BUNDLE` 只在原生包里**确实存在** `ca-bundle.crt` 时才 export。
 * `.github/workflows/release.yml`：打 `v*` tag 时构建 release 产物，同一 release 下发布两份：
-  * `nodestone-<版本>-windows-x64.zip`（exe + DLL 闭包 + ca-bundle + 头文件）
-  * `nodestone-<版本>-linux-x64.tar.gz`（`nodestone` + 完整 `.so` 闭包 + SONAME 符号链接 + ca-bundle + 头文件 + README）
+  * `nodestone-<版本>-windows-x64.zip`（exe + DLL 闭包 + 头文件；ca-bundle.crt 若存在则一并带上）
+  * `nodestone-<版本>-linux-x64.tar.gz`（`nodestone` + 完整 `.so` 闭包 + SONAME 符号链接 + 头文件 + README；ca-bundle.crt 若存在则一并带上）
   各附 `.sha256`。Linux 在 `ubuntu-22.04` 上构建，**glibc 下限 2.35**（glibc 不打进包，需目标机 ≥ 2.35）。
 
 > 两份产物先 `gh release view || gh release create` 再 `gh release upload --clobber`，Windows / Linux 两个 job 并发安全。
 >
 > 原生层（魔改 libtorrent + SDK）不在本仓库 CI 里验证。它的验证点在 `libtorrent-ns` 的 `Nodestone` 工作流与 NodeStoneSDK 的 `ci.yml`；本仓库只负责在原生包版本切换时对齐 ABI。
+>
+> 升级到 NodeStoneSDK 0.2.0 的完整步骤与依据见 [docs/sdk-0.2.0-upgrade.md](docs/sdk-0.2.0-upgrade.md)。
 
 ## 许可
 
