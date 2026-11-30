@@ -33,6 +33,7 @@ pub const NS_ERROR_DOWNLOAD_FAILED: c_int = 32;
 pub const NS_ERROR_CANCELLED: c_int = 33;
 pub const NS_ERROR_STORAGE_FAILURE: c_int = 40;
 pub const NS_ERROR_SIGNATURE_FAILURE: c_int = 41;
+pub const NS_ERROR_CA_BUNDLE_MISSING: c_int = 42;
 pub const NS_ERROR_INTERNAL: c_int = 99;
 
 pub const NS_ERROR_MESSAGE_CAPACITY: usize = 1024;
