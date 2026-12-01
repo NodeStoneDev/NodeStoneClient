@@ -31,8 +31,13 @@ crates/
 nodestone-native-windows-x64/
 ├── include/nodestone/*.h      # C ABI 头文件
 ├── lib/libnodestone.dll.a     # GNU 导入库
-└── bin/*.dll                  # 运行时 DLL 闭包（+ ca-bundle.crt，可选）
+└── bin/nodestone.dll          # 唯一二进制（+ ca-bundle.crt，可选）
 ```
+
+自 `native-v0.2.1` 起 `bin/` 里只有 `nodestone.dll` 一个文件：libtorrent、
+OpenSSL、SQLite 和 MinGW 运行时都静态链进它，导入表只剩 Windows 自带的系统
+DLL 与 UCRT 的 `api-ms-win-crt-*`。`native-v0.2.0` 及以前是 8 个 DLL 的动态
+闭包。`build.rs` 不关心这个差异——它枚举 `bin/` 下的所有 `.dll` 并逐个 stage。
 
 **Linux** — `nodestone-native-linux-x64.tar.gz`（同为 `native-v*` tag）：
 
@@ -40,14 +45,17 @@ nodestone-native-windows-x64/
 nodestone-native-linux-x64/
 ├── include/nodestone/*.h            # C ABI 头文件
 ├── lib/libnodestone.so*             # 共享库（SONAME libnodestone.so.0）
-├── lib/libtorrent-rasterbar.so*     # 魔改 libtorrent
-├── lib/*.so*                        # 自包含的非 glibc .so 闭包（$ORIGIN rpath）
 └── lib/ca-bundle.crt                # 可选
 ```
 
+自 `native-v0.2.1` 起没有 libtorrent 与 OpenSSL 的 `.so` 了：`libnodestone.so`
+的 `NEEDED` 只剩 `libc.so.6`、`libm.so.6` 和动态加载器，`RPATH` 是 `$ORIGIN`。
+`lib/` 下的 `libnodestone.so`、`libnodestone.so.0` 是指向 `libnodestone.so.0.2.1`
+的符号链接。
+
 > **CA 证书**：SDK 0.2.0 起**默认使用系统信任库**，不再需要随包分发 `ca-bundle.crt`，也不会再因为找不到 bundle 而抛 `CaBundleMissing(42)`。`NODESTONE_CA_BUNDLE` / `CURL_CA_BUNDLE` / `SSL_CERT_FILE` 保留为**可选覆盖**。实测（OpenSSL 3.6.2）：`SSL_CTX_set_default_verify_paths()` 给出 121 个锚点，追加 Windows `CertOpenSystemStoreA(0,"ROOT")` 的 59 个后合计 156；在完全没有上述环境变量、磁盘上也没有 `ca-bundle.crt` 的情况下，`example.com` / `github.com` / `letsencrypt.org` 均完成 TLS 1.3 握手。
 
-> 说明：Linux 包里的闭包 `.so` 大多**只带版本化文件名**（如 `libcurl.so.4.7.0`），其 ELF `SONAME` 是 `libcurl.so.4`，而包内**没有**对应的 `libcurl.so.4` 符号链接。若要把闭包随产物分发，需要自己按 `SONAME` 补建符号链接（release 打包脚本已自动完成）。
+> 说明：`native-v0.2.0` 及以前的 Linux 包里闭包 `.so` 大多**只带版本化文件名**（如 `libcurl.so.4.7.0`），其 ELF `SONAME` 是 `libcurl.so.4`，而包内**没有**对应的符号链接，`release.yml` 打包时用 Python 按 `DT_SONAME` 自动补建。自 0.2.1 起闭包不存在了，这条不再适用；`libnodestone.so` 自己的两个符号链接由 SDK 打包流程直接写入。
 
 `build.rs` 会在以下位置查找原生包（任一命中即可）：
 
@@ -117,7 +125,7 @@ nodestone daemon --name minecraft-1.21-full --refresh-interval 300 --no-download
 
 ## CI / 发布
 
-* `.github/native-tag`：**唯一**指定配套原生包的版本，单行内容形如 `native-v0.1.4`（0.2.0 发布后应改为 `native-v0.2.0`）。`ci.yml` 与 `release.yml` 都从这里读，切原生包只改这一个文件，不会出现两个工作流版本不一致。
+* `.github/native-tag`：**唯一**指定配套原生包的版本，单行内容形如 `native-v0.2.1`。`ci.yml` 与 `release.yml` 都从这里读，切原生包只改这一个文件，不会出现两个工作流版本不一致。
 * `.github/workflows/ci.yml`：轻量 CI，`windows-latest` + `ubuntu-latest` 矩阵。下载对应平台的 NodeStoneSDK 预构建原生包，**先比对 release 上的 `.sha256` 再解包**，然后跑 Rust 侧 `fmt` / `clippy -D warnings` / `build` / `test` / 冒烟；Linux 额外校验 `$ORIGIN` rpath 并按发布布局（补 SONAME 符号链接、不设 `LD_LIBRARY_PATH`）做一次运行时冒烟。`NODESTONE_CA_BUNDLE` 只在原生包里**确实存在** `ca-bundle.crt` 时才 export。
 * `.github/workflows/release.yml`：打 `v*` tag 时构建 release 产物，同一 release 下发布两份：
   * `nodestone-<版本>-windows-x64.zip`（exe + DLL 闭包 + 头文件；ca-bundle.crt 若存在则一并带上）
