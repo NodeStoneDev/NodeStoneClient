@@ -315,20 +315,25 @@ fn stage_runtime_libs(sdk_dir: &Path, candidates: &[PathBuf], kind: LibraryKind)
     };
 
     let mut staged = 0usize;
+    let mut refreshed = 0usize;
     for name in &names {
         let src = lib_dir.join(name);
         let dest = target_deps.join(name);
-        // Already staged (earlier build, or another crate's build script): leave
-        // that copy — and any `.so` SONAME symlink pointing at it — untouched.
-        if dest.exists() {
-            continue;
-        }
         // `symlink_metadata` rather than `metadata`: a bundle `.so` is usually a
         // symlink to its versioned file, and `fs::copy` would follow it and
         // flatten the link the loader needs by name.
         let Ok(meta) = std::fs::symlink_metadata(&src) else {
             continue;
         };
+        // An existing copy is kept only when it is demonstrably the same file.
+        // "Already exists, skip" is what let a 0.2.x `nodestone.dll` sit in
+        // `deps/` across a pin change while the headers moved to 0.3.0 -- the
+        // one combination the layout guards exist to prevent, and one that
+        // corrupts memory rather than failing to link.
+        if dest.exists() && same_contents(&src, &dest) {
+            continue;
+        }
+        let replace = dest.exists();
         let copied = if meta.file_type().is_symlink() {
             copy_symlink(&src, &dest).is_ok()
         } else if meta.is_file() {
@@ -337,8 +342,23 @@ fn stage_runtime_libs(sdk_dir: &Path, candidates: &[PathBuf], kind: LibraryKind)
             false
         };
         if copied {
-            staged += 1;
+            if replace {
+                refreshed += 1;
+            } else {
+                staged += 1;
+            }
         }
+    }
+
+    if refreshed > 0 {
+        println!(
+            "cargo:warning=refreshed {} of {} {} file(s) from {} into {} (the copy there was stale)",
+            refreshed,
+            names.len(),
+            kind.describe(),
+            lib_dir.display(),
+            target_deps.display()
+        );
     }
 
     println!(
@@ -386,9 +406,30 @@ fn pick_runtime_dir(candidates: &[PathBuf], kind: LibraryKind) -> Option<(PathBu
     None
 }
 
+/// True when `a` and `b` have the same length and the same bytes.
+///
+/// Compared by length first so the common "same library, already staged" case
+/// costs one `stat` per file instead of reading two copies of a multi-megabyte
+/// DLL. A size mismatch is proof enough that the copy is stale.
+fn same_contents(a: &Path, b: &Path) -> bool {
+    let (Ok(meta_a), Ok(meta_b)) = (std::fs::metadata(a), std::fs::metadata(b)) else {
+        return false;
+    };
+    if meta_a.len() != meta_b.len() {
+        return false;
+    }
+    match (std::fs::read(a), std::fs::read(b)) {
+        (Ok(bytes_a), Ok(bytes_b)) => bytes_a == bytes_b,
+        _ => false,
+    }
+}
+
 /// Reproduce a symlink at `dest` pointing where `src` points.
 #[cfg(unix)]
 fn copy_symlink(src: &Path, dest: &Path) -> std::io::Result<()> {
+    // `symlink` refuses an existing destination, and a stale link is exactly the
+    // case this replacement path exists for.
+    let _ = std::fs::remove_file(dest);
     std::os::unix::fs::symlink(std::fs::read_link(src)?, dest)
 }
 

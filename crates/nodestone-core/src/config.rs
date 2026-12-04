@@ -12,6 +12,14 @@ pub struct Provider {
     pub urls: Vec<String>,
     /// Base64 minisign public keys; a manifest is accepted only if one verifies.
     pub keys: Vec<String>,
+    /// Also accept legacy `Ed` signatures over the raw manifest bytes.
+    ///
+    /// NCP v0.11 signs the prehashed `ED` form only. This exists for the window
+    /// in which a provider is still migrating its signing pipeline; leaving it
+    /// off is the safer default, because the legacy form does not bind the
+    /// manifest through a prehash and is what an attacker with a stale key
+    /// would produce.
+    pub allow_legacy_signatures: bool,
 }
 
 impl Provider {
@@ -21,6 +29,48 @@ impl Provider {
             namespace: "minecraft".to_string(),
             urls: vec!["https://compass.nodestone.asxz.one".to_string()],
             keys: vec!["RWSDsxUzF3dwx5sVM6sxlIE1S2HzTJtaOtEOSKQiX6ArWc7u3hcDcaTk".to_string()],
+            allow_legacy_signatures: false,
+        }
+    }
+}
+
+/// An upload budget, in the same units the SDK counts in.
+///
+/// The SDK keeps one counter per UTC day and reports it back through
+/// [`Client::uploaded_today`](crate::Client::uploaded_today). Launchers should
+/// display that number rather than tallying uploads themselves: two counters
+/// always drift, and the SDK's is the one that actually gates the transfer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UploadLimits {
+    /// Aggregate upload payload cap in bytes per second (0 = unlimited).
+    pub rate_limit: i64,
+    /// Maximum payload bytes uploaded per UTC day (0 = unlimited).
+    pub daily_limit: i64,
+}
+
+impl UploadLimits {
+    /// No cap at all, which is what the SDK does by default.
+    pub const UNLIMITED: UploadLimits = UploadLimits {
+        rate_limit: 0,
+        daily_limit: 0,
+    };
+
+    /// True when neither field caps anything.
+    pub fn is_unlimited(&self) -> bool {
+        self.rate_limit == 0 && self.daily_limit == 0
+    }
+
+    pub(crate) fn to_abi(self) -> nodestone_sys::NodestoneUploadLimits {
+        nodestone_sys::NodestoneUploadLimits {
+            rate_limit: self.rate_limit,
+            daily_limit: self.daily_limit,
+        }
+    }
+
+    pub(crate) fn from_abi(raw: nodestone_sys::NodestoneUploadLimits) -> UploadLimits {
+        UploadLimits {
+            rate_limit: raw.rate_limit,
+            daily_limit: raw.daily_limit,
         }
     }
 }
@@ -94,13 +144,23 @@ pub struct Options {
     pub max_web_seed_connections: i32,
     /// Which delivery paths torrents may use.
     pub source_filter: SourceFilter,
+    /// Payload-byte-progress window in seconds (0 = SDK default, 30; a negative
+    /// value disables the check).
+    pub stall_timeout_seconds: i32,
+    /// Max torrents downloaded at once within one batch (0 = SDK default, 8;
+    /// a negative value means no limit).
+    pub max_parallel_torrents: i32,
+    /// Upload budget applied when the client is created. Most callers leave this
+    /// unlimited and call [`Client::set_upload_limits`](crate::Client::set_upload_limits)
+    /// once the user's settings are known.
+    pub upload_limits: UploadLimits,
 }
 
 /// Everything needed to construct a [`Client`](crate::Client).
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// Manifest provider.
-    pub provider: Provider,
+    /// Manifest providers, consulted in order. The first one is the primary.
+    pub providers: Vec<Provider>,
     /// Directory for cached manifests, torrent verdicts, and metadata.
     pub cache_dir: PathBuf,
     /// Directory files are written into (per-file relative paths preserved).
@@ -113,10 +173,15 @@ impl Config {
     /// A config for the public Minecraft provider with the given directories.
     pub fn minecraft(cache_dir: impl Into<PathBuf>, download_dir: impl Into<PathBuf>) -> Self {
         Config {
-            provider: Provider::minecraft(),
+            providers: vec![Provider::minecraft()],
             cache_dir: cache_dir.into(),
             download_dir: download_dir.into(),
             options: Options::default(),
         }
+    }
+
+    /// The provider a URL is resolved against first, or `None` for an empty list.
+    pub fn primary_provider(&self) -> Option<&Provider> {
+        self.providers.first()
     }
 }

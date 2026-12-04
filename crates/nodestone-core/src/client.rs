@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use nodestone_sys as sys;
 
-use crate::config::Config;
+use crate::config::{Config, Provider, UploadLimits};
 use crate::error::{Error, Result};
 use crate::types::{
     BatchOutcome, Delivery, DeliveryKind, FileFailure, FileOutcome, FileRequest, Progress,
@@ -28,34 +28,13 @@ pub struct Client {
 impl Client {
     /// Create a client from a [`Config`].
     pub fn open(config: Config) -> Result<Client> {
-        let ns = CString::new(config.provider.namespace.clone())
-            .map_err(|_| Error::local("provider namespace contains a NUL byte"))?;
-        let url_cstrings = config
-            .provider
-            .urls
-            .iter()
-            .map(|u| CString::new(u.as_str()))
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(|_| Error::local("provider URL contains a NUL byte"))?;
-        let key_cstrings = config
-            .provider
-            .keys
-            .iter()
-            .map(|k| CString::new(k.as_str()))
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(|_| Error::local("provider key contains a NUL byte"))?;
-        let url_ptrs: Vec<*const std::os::raw::c_char> =
-            url_cstrings.iter().map(|c| c.as_ptr()).collect();
-        let key_ptrs: Vec<*const std::os::raw::c_char> =
-            key_cstrings.iter().map(|c| c.as_ptr()).collect();
+        if config.providers.is_empty() {
+            return Err(Error::local("a client needs at least one provider"));
+        }
 
-        let provider = sys::NodestoneProvider {
-            namespace_id: ns.as_ptr(),
-            urls: url_ptrs.as_ptr(),
-            url_count: url_ptrs.len(),
-            minisign_keys: key_ptrs.as_ptr(),
-            key_count: key_ptrs.len(),
-        };
+        // Every CString, pointer vector and `NodestoneProvider` must outlive the
+        // create call, so they are all built up front and kept in one place.
+        let owned = OwnedProviders::build(&config.providers)?;
 
         let cache = path_cstring(&config.cache_dir)?;
         let dl = path_cstring(&config.download_dir)?;
@@ -107,11 +86,24 @@ impl Client {
         opts.user_agent = user_agent.as_ref().map_or(ptr::null(), |c| c.as_ptr());
         opts.client_id = client_id.as_ref().map_or(ptr::null(), |c| c.as_ptr());
         opts.session_state_path = session.as_ref().map_or(ptr::null(), |c| c.as_ptr());
+        opts.stall_timeout_seconds = config.options.stall_timeout_seconds;
+        opts.max_parallel_torrents = config.options.max_parallel_torrents;
+        // The structured field wins over the deprecated `upload_rate_limit`
+        // scalar; leaving the scalar at 0 keeps the two from disagreeing.
+        opts.upload_limits = config.options.upload_limits.to_abi();
 
         let mut err = empty_error();
         let raw = unsafe {
-            sys::nodestone_client_create(&provider, cache.as_ptr(), dl.as_ptr(), &opts, &mut err)
+            sys::nodestone_client_create_multi(
+                owned.ptrs.as_ptr(),
+                owned.ptrs.len(),
+                cache.as_ptr(),
+                dl.as_ptr(),
+                &opts,
+                &mut err,
+            )
         };
+        drop(owned);
         if raw.is_null() {
             return Err(Error::from_sdk(&err));
         }
@@ -124,6 +116,92 @@ impl Client {
     /// The directory files are written into.
     pub fn download_dir(&self) -> &std::path::Path {
         &self.download_dir
+    }
+
+    // --- providers ----------------------------------------------------------
+
+    /// How many providers this client serves, in resolution order.
+    pub fn provider_count(&self) -> usize {
+        unsafe { sys::nodestone_client_provider_count(self.raw) }
+    }
+
+    /// Copy out one provider, in resolution order.
+    pub fn provider_at(&self, index: usize) -> Result<Provider> {
+        let mut info: sys::NodestoneProviderInfo = unsafe { std::mem::zeroed() };
+        let mut err = empty_error();
+        let rc = unsafe { sys::nodestone_client_provider_at(self.raw, index, &mut info, &mut err) };
+        check(rc, &err)?;
+        // Copy everything out before the free: `namespace_id` and both arrays are
+        // owned by `info` and die with it.
+        let namespace = s(info.namespace_id);
+        let urls = unsafe { cstr_array(info.urls, info.url_count) };
+        let keys = unsafe { cstr_array(info.minisign_keys, info.key_count) };
+        let allow_legacy_signatures = info.allow_legacy_signatures != 0;
+        unsafe { sys::nodestone_provider_info_free(&mut info) };
+        Ok(Provider {
+            namespace,
+            urls,
+            keys,
+            allow_legacy_signatures,
+        })
+    }
+
+    /// Registers one more provider on this client.
+    ///
+    /// Its manifest is not fetched until the next
+    /// [`refresh_manifest`](Self::refresh_manifest), but any cached state it
+    /// already has becomes usable immediately.
+    pub fn add_provider(&mut self, provider: &Provider) -> Result<()> {
+        let owned = OwnedProviders::build(std::slice::from_ref(provider))?;
+        let raw = owned.ptrs.as_ptr();
+        let mut err = empty_error();
+        let rc = unsafe { sys::nodestone_client_add_provider(self.raw, raw, &mut err) };
+        drop(owned);
+        check(rc, &err)
+    }
+
+    /// The manifest revision cached for one namespace, or -1 when none is.
+    pub fn provider_revision(&self, namespace: &str) -> Result<i64> {
+        let ns = cstring(namespace)?;
+        Ok(unsafe { sys::nodestone_client_provider_revision(self.raw, ns.as_ptr()) })
+    }
+
+    // --- upload budget ------------------------------------------------------
+
+    /// Applies an upload budget to the running client.
+    ///
+    /// The rate limit takes effect immediately. The daily limit is checked
+    /// against the persisted counter for the current UTC day, so lowering it
+    /// mid-day can stop uploading at once and raising it resumes without a
+    /// restart. Seeded torrents stay registered either way.
+    pub fn set_upload_limits(&mut self, limits: UploadLimits) -> Result<()> {
+        let raw = limits.to_abi();
+        let mut err = empty_error();
+        let rc = unsafe { sys::nodestone_client_set_upload_limits(self.raw, &raw, &mut err) };
+        check(rc, &err)
+    }
+
+    /// The upload budget currently in force.
+    pub fn upload_limits(&self) -> Result<UploadLimits> {
+        let mut raw: sys::NodestoneUploadLimits = unsafe { std::mem::zeroed() };
+        let mut err = empty_error();
+        let rc = unsafe { sys::nodestone_client_upload_limits(self.raw, &mut raw, &mut err) };
+        check(rc, &err)?;
+        Ok(UploadLimits::from_abi(raw))
+    }
+
+    /// Payload bytes uploaded during the current UTC day, across all torrents.
+    ///
+    /// This is the SDK's own counter, the one that gates transfers; display it
+    /// instead of keeping a second tally, which would drift.
+    pub fn uploaded_today(&self) -> i64 {
+        unsafe { sys::nodestone_client_uploaded_today(self.raw) }
+    }
+
+    /// Payload bytes still allowed today, or -1 when no daily limit is set.
+    /// Returns 0 once the budget is spent.
+    pub fn remaining_daily_upload(&self) -> i64 {
+        unsafe { sys::nodestone_client_remaining_daily_upload(self.raw) }
     }
 
     /// Refresh the signed manifest from the provider. Returns the active revision.
@@ -469,6 +547,90 @@ impl Drop for Client {
 // Helpers
 // ---------------------------------------------------------------------------
 
+/// Keeps every `CString` a `NodestoneProvider` array points into alive.
+///
+/// A `NodestoneProvider` holds raw pointers into three levels of allocation (the
+/// provider struct, the pointer arrays, and the strings themselves), and the SDK
+/// only borrows all of them for the duration of the call. Building one inline and
+/// passing `&provider` works, but the pointers die with the local `Vec`s; this
+/// type holds all three levels in one place so the lifetime is obvious and the
+/// same code serves `create_multi` and `add_provider`.
+struct OwnedProviders {
+    _url_ptrs: Vec<Vec<*const std::os::raw::c_char>>,
+    _key_ptrs: Vec<Vec<*const std::os::raw::c_char>>,
+    _namespaces: Vec<CString>,
+    _urls: Vec<Vec<CString>>,
+    _keys: Vec<Vec<CString>>,
+    ptrs: Vec<sys::NodestoneProvider>,
+}
+
+impl OwnedProviders {
+    fn build(providers: &[Provider]) -> Result<OwnedProviders> {
+        let mut namespaces = Vec::with_capacity(providers.len());
+        let mut urls = Vec::with_capacity(providers.len());
+        let mut keys = Vec::with_capacity(providers.len());
+        let mut url_ptrs: Vec<Vec<*const std::os::raw::c_char>> =
+            Vec::with_capacity(providers.len());
+        let mut key_ptrs: Vec<Vec<*const std::os::raw::c_char>> =
+            Vec::with_capacity(providers.len());
+
+        for provider in providers {
+            namespaces.push(
+                CString::new(provider.namespace.as_str())
+                    .map_err(|_| Error::local("provider namespace contains a NUL byte"))?,
+            );
+            let url_set = provider
+                .urls
+                .iter()
+                .map(|u| CString::new(u.as_str()))
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(|_| Error::local("provider URL contains a NUL byte"))?;
+            let key_set = provider
+                .keys
+                .iter()
+                .map(|k| CString::new(k.as_str()))
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(|_| Error::local("provider key contains a NUL byte"))?;
+            // `Vec<*const _>` must be built before `as_ptr()` is taken and never
+            // pushed to afterwards, or the array the SDK reads would dangle.
+            url_ptrs.push(url_set.iter().map(|c| c.as_ptr()).collect());
+            key_ptrs.push(key_set.iter().map(|c| c.as_ptr()).collect());
+            urls.push(url_set);
+            keys.push(key_set);
+        }
+
+        let ptrs = namespaces
+            .iter()
+            .enumerate()
+            .map(|(i, ns)| sys::NodestoneProvider {
+                namespace_id: ns.as_ptr(),
+                urls: url_ptrs[i].as_ptr(),
+                url_count: url_ptrs[i].len(),
+                minisign_keys: key_ptrs[i].as_ptr(),
+                key_count: key_ptrs[i].len(),
+                allow_legacy_signatures: i32::from(providers[i].allow_legacy_signatures),
+            })
+            .collect();
+
+        Ok(OwnedProviders {
+            _url_ptrs: url_ptrs,
+            _key_ptrs: key_ptrs,
+            _namespaces: namespaces,
+            _urls: urls,
+            _keys: keys,
+            ptrs,
+        })
+    }
+}
+
+/// Copy a `*const *const c_char` array of `count` entries into owned strings.
+unsafe fn cstr_array(ptr: *const *const std::os::raw::c_char, count: usize) -> Vec<String> {
+    if ptr.is_null() || count == 0 {
+        return Vec::new();
+    }
+    (0..count).map(|i| s(*ptr.add(i))).collect()
+}
+
 struct ProgressState<'a> {
     cb: Option<&'a mut dyn FnMut(Progress)>,
     cancel: Option<Arc<AtomicBool>>,
@@ -500,6 +662,13 @@ extern "C" fn trampoline_progress(
             bytes_done: p.bytes_done,
             bytes_total: p.bytes_total,
             rate: p.rate,
+            upload_rate: p.upload_rate,
+            download_rate: p.download_rate,
+            num_peers: p.num_peers,
+            num_seeds: p.num_seeds,
+            torrent_count: p.torrent_count,
+            total_upload: p.total_upload,
+            total_download: p.total_download,
         });
     }
     0 // 0 = keep going

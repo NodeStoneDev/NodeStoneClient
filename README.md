@@ -136,7 +136,7 @@ nodestone daemon --name minecraft-1.21-full --refresh-interval 300 --no-download
 >
 > 原生层（魔改 libtorrent + SDK）不在本仓库 CI 里验证。它的验证点在 `libtorrent-ns` 的 `Nodestone` 工作流与 NodeStoneSDK 的 `ci.yml`；本仓库只负责在原生包版本切换时对齐 ABI。
 >
-> 升级到 NodeStoneSDK 0.2.0 的完整步骤与依据见 [docs/sdk-0.2.0-upgrade.md](docs/sdk-0.2.0-upgrade.md)。
+> 每次切换 NodeStoneSDK 原生包的完整步骤与依据见 [docs/sdk-upgrade.md](docs/sdk-upgrade.md)；0.3.0 破坏了 C ABI，结构体尺寸与偏移都变了，只改 pin 不改 `crates/nodestone-sys` 会在 `nodestone_options_init()` 里越界写。
 
 ## 许可
 

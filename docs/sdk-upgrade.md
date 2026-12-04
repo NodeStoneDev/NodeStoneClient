@@ -1,6 +1,36 @@
+# 升级到 NodeStoneSDK 0.3.0
+
+0.3.0 是第一次**破坏 C ABI** 的升级，所以客户端侧不能只改 pin：结构体尺寸全变了，而 SDK 无法知道调用方传进来的结构体有多大。
+
+## 尺寸变化（实测，不是估算）
+
+| 结构体 | 0.2.x | 0.3.0 | 说明 |
+| --- | --- | --- | --- |
+| `NodestoneOptions` | 112 | 144 | 尾部追加 `stall_timeout_seconds`、`max_parallel_torrents`、`upload_rate_limit`、`upload_limits` |
+| `NodestoneProvider` | 40 | 48 | 追加 `allow_legacy_signatures` |
+| `NodestoneProgress` | 40 | 88 | 追加 `upload_rate`、`download_rate`、`num_peers`、`num_seeds`、`torrent_count`、`total_upload`、`total_download` |
+| `NodestoneUploadLimits` | — | 16 | 新增，`{rate_limit, daily_limit}` 两个 `int64` |
+
+危险在于 `nodestone_options_init()` 做的是 `memset(options, 0, sizeof(*options))`——按 **C++ 侧**的大小写。Rust 侧结构体短了，它就是一次越界写。所以 `crates/nodestone-sys/src/lib.rs` 现在有一组 `const` 断言把五个尺寸钉死，`crates/nodestone-sys/tests/layout.rs` 再用 `offset_of_field!` 宏逐个校验字段偏移（`std::mem::offset_of!` 要 Rust 1.77，而本仓库的 `rust-version` 是 1.74，所以宏用 `mem::zeroed()` 加指针相减自己算）。
+
+尺寸对但偏移错同样致命，而偏移错不会崩——它会让 `stall_timeout_seconds` 读到 `client_id` 的尾巴。这就是偏移断言存在的理由。
+
+## 新增的 FFI
+
+多 Provider 与上传配额是这一版的主要新能力，客户端侧已全部接上：
+
+* `nodestone_client_create_multi` + `add_provider` / `provider_count` / `provider_at` / `provider_revision` / `provider_info_free`——一个 `Client` 可以服务多个 Provider。`OwnedProviders` 负责让三层指针（结构体数组、每行的 `urls` 数组、每个 URL 的 `CString`）活到 `Client` 析构。
+* `set_upload_limits` / `upload_limits` / `uploaded_today` / `remaining_daily_upload`——配额由引擎按 UTC 自然日计数并持久化。界面上直接显示 `uploadedToday()` 与 `remainingDailyUpload()`，**不要自己再统计一遍**：两套计数器一定会漂移。
+
+`crates/nodestone-core/src/config.rs` 的 `Config.provider` 因此变成 `Config.providers: Vec<Provider>`，`primary_provider()` 保留原来的单 Provider 语义。
+
+## 还有一处必须修的坑（已修）
+
+`crates/nodestone-sys/build.rs` 的 `stage_runtime_libs` 原来写的是「目标已存在就跳过」。换 pin 之后这变成陷阱：`deps/` 里留着一个 0.2.x 的 `nodestone.dll`，头文件却已经是 0.3.0——0.3.0 的头 + 0.2.x 的库 = 112 字节的 options 交给一个按 144 字节 memset 的库。现在改成按内容比较（`same_contents`），不一致就覆盖并打印 `staged`/`refreshed` 计数。
+
 # 升级到 NodeStoneSDK 0.2.0
 
-本文件记录客户端侧为 SDK 0.2.0 做的配套改动、依据，以及**原生包发布之后**仍需执行的动作。
+本文件记录客户端侧为 SDK 0.2.0 做的配套改动与依据，以及此后每次切换原生包 pin（`.github/native-tag`）的规程。
 
 ## 背景：SDK 侧的三处变化
 
@@ -37,18 +67,20 @@
 
 ### 版本
 
-`Cargo.toml` 的 `[workspace.package] version` 改为 `0.2.0`，`Cargo.lock` 里三个 workspace 成员的 `version` 同步（第三方依赖版本未动）。
+`Cargo.toml` 的 `[workspace.package] version` 当时改为 `0.2.0`，`Cargo.lock` 里三个 workspace 成员的 `version` 同步（第三方依赖版本未动）；0.2.1 时随 pin `native-v0.2.2` 再改到 `0.2.1`。
 
-## 还需要等原生包发布后才能做
+## 切换原生包的规程
 
-SDK 0.2.0 的原生包**尚未发布**，所以下列动作现在做会 404 或指向不存在的产物：
+0.2.0 已按下面这套顺序发布，之后每次换 pin 照做即可：
 
-1. **保持** `.github/native-tag` 为 `native-v0.1.4`（改了 CI 会 404）。
-2. SDK 打出 `native-v0.2.0` 后，把 `.github/native-tag` 改成 `native-v0.2.0`。
-3. 确认 `Cargo.toml` 版本已是 `0.2.0`。
-4. 打 `v0.2.0` tag 触发 `release.yml`。
+1. SDK 打出 `native-vX.Y.Z`，并在它的 release 页确认产物齐全（含 `native.json` 与 `.sha256`）。
+2. 把 `.github/native-tag` 改成 `native-vX.Y.Z`（当前为 `native-v0.3.0`）。
+3. 升 `Cargo.toml` 的 `[workspace.package] version`（当前 `0.2.1`，0.3.0 的 pin 已切但版本号待随发布一起升），`Cargo.lock` 里三个 workspace 成员的 `version` 同步。
+4. 打 `vX.Y.Z` tag 触发 `release.yml`。
 
 顺序不能换：`native-tag` 必须先指向已存在的 native 包，否则 `ci`/`release` 在「Fetch prebuilt native bundle」一步就会因下载 404 失败。
+
+换 pin 之前还有一步不能漏：把 `crates/nodestone-sys/src/lib.rs` 的 `NodestoneOptions` 和新头文件逐字段对齐，再接上 `crates/nodestone-core/src/config.rs` 的 `Options`。SDK 往 `NodestoneOptions` 尾部追加字段，而 `nodestone_options_init()` 按 C++ 结构体大小 `memset`——Rust 侧少一个字段就是越界写。0.3.0 这一版已经对齐完毕，尺寸与偏移由 `crates/nodestone-sys/tests/layout.rs` 守着（见本文开头的表格）。
 
 ## 验证记录（本地，2026-12-01）
 

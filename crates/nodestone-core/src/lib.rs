@@ -31,7 +31,7 @@ pub mod error;
 pub mod types;
 
 pub use client::Client;
-pub use config::{Config, Options, Provider, SourceFilter};
+pub use config::{Config, Options, Provider, SourceFilter, UploadLimits};
 pub use error::{Error, Result};
 pub use types::{
     BatchOutcome, Delivery, DeliveryKind, FileFailure, FileOutcome, FileRequest, Progress,

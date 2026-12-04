@@ -232,6 +232,18 @@ pub struct Progress {
     pub bytes_total: i64,
     /// Bytes per second, when the SDK can estimate it.
     pub rate: f64,
+    /// Upload rate across the whole session, in bytes per second.
+    pub upload_rate: f64,
+    /// Download rate across the whole session, in bytes per second.
+    pub download_rate: f64,
+    pub num_peers: i32,
+    pub num_seeds: i32,
+    /// Torrents currently in the session, including seeds.
+    pub torrent_count: i32,
+    /// Lifetime payload bytes uploaded by the session.
+    pub total_upload: i64,
+    /// Lifetime payload bytes downloaded by the session.
+    pub total_download: i64,
 }
 
 impl Progress {
