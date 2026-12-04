@@ -75,7 +75,7 @@
 
 1. SDK 打出 `native-vX.Y.Z`，并在它的 release 页确认产物齐全（含 `native.json` 与 `.sha256`）。
 2. 把 `.github/native-tag` 改成 `native-vX.Y.Z`（当前为 `native-v0.3.0`）。
-3. 升 `Cargo.toml` 的 `[workspace.package] version`（当前 `0.2.1`，0.3.0 的 pin 已切但版本号待随发布一起升），`Cargo.lock` 里三个 workspace 成员的 `version` 同步。
+3. 升 `Cargo.toml` 的 `[workspace.package] version`（当前 `0.3.0`），`Cargo.lock` 里三个 workspace 成员的 `version` 同步。
 4. 打 `vX.Y.Z` tag 触发 `release.yml`。
 
 顺序不能换：`native-tag` 必须先指向已存在的 native 包，否则 `ci`/`release` 在「Fetch prebuilt native bundle」一步就会因下载 404 失败。
