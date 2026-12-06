@@ -27,7 +27,7 @@ impl Provider {
     pub fn minecraft() -> Self {
         Provider {
             namespace: "minecraft".to_string(),
-            urls: vec!["https://compass.nodestone.asxz.one".to_string()],
+            urls: vec!["https://compass.nodest.one".to_string()],
             keys: vec!["RWSDsxUzF3dwx5sVM6sxlIE1S2HzTJtaOtEOSKQiX6ArWc7u3hcDcaTk".to_string()],
             allow_legacy_signatures: false,
         }
