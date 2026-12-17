@@ -1,14 +1,12 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/nodestone-sys",
-    "crates/nodestone-core",
     "crates/nodestone-matrix",
     "crates/nodestone-cli",
 ]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 rust-version = "1.74"
 license = "Apache-2.0"
@@ -16,9 +14,11 @@ repository = "https://github.com/NodeStoneDev/NodeStoneClient"
 authors = ["Nodestone contributors"]
 
 [workspace.dependencies]
-nodestone-sys = { path = "crates/nodestone-sys" }
-nodestone-core = { path = "crates/nodestone-core" }
 nodestone-matrix = { path = "crates/nodestone-matrix" }
+
+# Rust bindings live in the SDK repository and are pinned to the native bundle
+# tag; Cargo.lock records the exact commit.
+nodestone-core = { git = "https://github.com/NodeStoneDev/NodeStoneSDK", tag = "native-v0.4.0" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

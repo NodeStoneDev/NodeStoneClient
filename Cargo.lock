@@ -341,7 +341,7 @@ dependencies = [
 
 [[package]]
 name = "nodestone-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "clap",
  "nodestone-core",
@@ -353,7 +353,8 @@ dependencies = [
 
 [[package]]
 name = "nodestone-core"
-version = "0.3.0"
+version = "0.4.0"
+source = "git+https://github.com/NodeStoneDev/NodeStoneSDK?tag=native-v0.4.0#f8befb914c37640e4762edec3658f6866c5414ed"
 dependencies = [
  "nodestone-sys",
  "serde",
@@ -363,7 +364,7 @@ dependencies = [
 
 [[package]]
 name = "nodestone-matrix"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "nodestone-core",
  "serde",
@@ -373,7 +374,8 @@ dependencies = [
 
 [[package]]
 name = "nodestone-sys"
-version = "0.3.0"
+version = "0.4.0"
+source = "git+https://github.com/NodeStoneDev/NodeStoneSDK?tag=native-v0.4.0#f8befb914c37640e4762edec3658f6866c5414ed"
 
 [[package]]
 name = "once_cell"

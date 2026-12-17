@@ -5,7 +5,7 @@
 
 它直接挂在内置的 `nodestone` 二进制下，不单独发布 `tongstone` 可执行文件；实现放在工作区的
 `crates/nodestone-matrix`（引擎与报告）和 `crates/nodestone-cli/src/matrix.rs`（子命令前端）。
-Tongstone 原仓库不被修改。
+Tongstone 原仓库的矩阵功能已完整迁入本仓，原仓库保留为只读归档。
 
 ## 子命令
 
@@ -64,12 +64,12 @@ Tongstone 原仓库不被修改。
 
 ## 依赖与构建
 
-`nodestone-matrix` 只依赖工作区里的 `nodestone-core`（本地路径）以及 `serde`、
-`serde_json`、`ureq`（工作区依赖）。不新增外部服务或私有依赖；`nodestone-sys` 与
-`nodestone-core` 未做任何修改。
+`nodestone-matrix` 只依赖工作区里的 `nodestone-core`（NodeStoneSDK 仓库
+`bindings/rust/nodestone-core` 的 git 依赖，pin 在 `native-v0.4.0`）以及 `serde`、
+`serde_json`、`ureq`（工作区依赖）。不新增外部服务或私有依赖。
 
 ```bash
-export NODESTONE_SDK_DIR="C:/build/sdk-030/nodestone-native-windows-x64"
+export NODESTONE_SDK_DIR="C:/path/to/nodestone-native-windows-x64"
 cargo build --release --target x86_64-pc-windows-gnu
 ./target/x86_64-pc-windows-gnu/release/nodestone.exe matrix info
 ./target/x86_64-pc-windows-gnu/release/nodestone.exe matrix run minecraft-1.20-full \

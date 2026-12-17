@@ -13,7 +13,7 @@ name = "nodestone"
 path = "src/main.rs"
 
 [dependencies]
-nodestone-core = { path = "../nodestone-core" }
+nodestone-core = { workspace = true }
 nodestone-matrix = { workspace = true }
 clap = { workspace = true }
 serde = { workspace = true }
