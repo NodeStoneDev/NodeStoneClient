@@ -1,0 +1,422 @@
+name: Platform Tests
+
+# Manual-only platform verification for the newer client platforms.
+# There is deliberately NO push / pull_request trigger: dispatch this workflow by
+# hand (Actions -> Platform Tests -> Run workflow) when a platform change lands
+# or a new SDK bundle needs to be validated on real runners.
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: "Platform to test (all, linux-arm64, macos-arm64, macos-x86_64)"
+        required: true
+        default: "all"
+        type: choice
+        options:
+          - all
+          - linux-arm64
+          - macos-arm64
+          - macos-x86_64
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platform-tests-${{ github.ref }}-${{ github.event.inputs.platform }}
+  cancel-in-progress: false
+
+jobs:
+  linux-arm64:
+    name: test (linux aarch64)
+    if: ${{ inputs.platform == 'all' || inputs.platform == 'linux-arm64' }}
+    # Native arm64 runner pinned to 22.04: matches the SDK bundle glibc floor (2.35).
+    runs-on: ubuntu-22.04-arm
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUST_TARGET: aarch64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-gnu
+
+      - name: Fetch prebuilt native bundle
+        run: |
+          set -euo pipefail
+          tag="$(cat .github/native-tag)"
+          base="https://github.com/NodeStoneDev/NodeStoneSDK/releases/download/$tag"
+          curl -fsSL -o native.tar.gz "$base/nodestone-native-linux-arm64.tar.gz"
+          curl -fsSL -o native.tar.gz.sha256 "$base/nodestone-native-linux-arm64.tar.gz.sha256"
+          expected="$(awk '{print $1}' native.tar.gz.sha256)"
+          actual="$(sha256sum native.tar.gz | awk '{print $1}')"
+          if [ "$actual" != "$expected" ]; then
+            echo "ERROR: native bundle sha256 mismatch: expected $expected, got $actual"
+            exit 1
+          fi
+          echo "native bundle $tag sha256 $actual"
+          mkdir -p sdk-src
+          tar -xzf native.tar.gz -C sdk-src
+          inner=""
+          for d in sdk-src/*/; do inner="${d%/}"; break; done
+          [ -n "$inner" ] || { echo "ERROR: native bundle has no top-level directory"; exit 1; }
+          mv "$inner" sdk
+          echo "--- sdk/lib ---"; ls -la sdk/lib
+
+      # Create a SONAME symlink for every ELF .so whose DT_SONAME differs from its
+      # filename, so LD_LIBRARY_PATH and the packaged-layout smoke both resolve
+      # DT_NEEDED by name.
+      - name: Link bundle SONAMEs
+        run: |
+          python3 - sdk/lib <<'PY'
+          import os, struct, sys
+
+          def elf_soname(path):
+              with open(path, "rb") as f:
+                  data = f.read()
+              if data[:4] != b"\x7fELF" or data[4] != 2:
+                  return None
+              endian = "<" if data[5] == 1 else ">"
+              e = struct.unpack_from(endian + "16sHHIQQQIHHHHHH", data, 0)
+              shoff, shentsize, shnum = e[6], e[11], e[12]
+              shs = [struct.unpack_from(endian + "IIQQQQIIQQ", data, shoff + i * shentsize) for i in range(shnum)]
+              for sh in shs:
+                  if sh[1] == 6:  # SHT_DYNAMIC
+                      strtab = shs[sh[6]]
+                      str_off = strtab[4]
+                      off, size = sh[4], sh[5]
+                      for j in range(size // 16):
+                          tag, val = struct.unpack_from(endian + "QQ", data, off + j * 16)
+                          if tag == 0:
+                              break
+                          if tag == 14:  # DT_SONAME
+                              end = data.find(b"\x00", str_off + val)
+                              return data[str_off + val:end].decode()
+              return None
+
+          stage = sys.argv[1]
+          for name in sorted(os.listdir(stage)):
+              if ".so" not in name:
+                  continue
+              p = os.path.join(stage, name)
+              if os.path.islink(p) or not os.path.isfile(p):
+                  continue
+              so = elf_soname(p)
+              if so and so != name:
+                  link = os.path.join(stage, so)
+                  if not os.path.exists(link):
+                      os.symlink(name, link)
+                      print(f"soname link {so} -> {name}")
+          PY
+
+      - name: Configure native env
+        run: |
+          echo "NODESTONE_SDK_DIR=$GITHUB_WORKSPACE/sdk" >> "$GITHUB_ENV"
+          # Optional override only: the SDK verifies TLS against the system trust
+          # store, so a bundle that is not shipped must not fail the build.
+          if [ -f "$GITHUB_WORKSPACE/sdk/lib/ca-bundle.crt" ]; then
+            echo "NODESTONE_CA_BUNDLE=$GITHUB_WORKSPACE/sdk/lib/ca-bundle.crt" >> "$GITHUB_ENV"
+          fi
+          # Runtime .so resolution for cargo test and the in-place smoke test.
+          echo "LD_LIBRARY_PATH=$GITHUB_WORKSPACE/sdk/lib" >> "$GITHUB_ENV"
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Format check
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --target "$RUST_TARGET" -- -D warnings
+
+      - name: Build
+        run: cargo build --workspace --release --target "$RUST_TARGET"
+
+      - name: Test
+        run: cargo test --workspace --release --target "$RUST_TARGET"
+
+      - name: rpath / link wiring check
+        run: |
+          set -euo pipefail
+          BIN="target/$RUST_TARGET/release/nodestone"
+          echo "=== DT_RPATH / DT_RUNPATH on the exe ==="
+          ( readelf -d "$BIN" | grep -Ei 'rpath|runpath' ) || echo "(no rpath tags)"
+          echo "=== ldd (bundle libs must resolve) ==="
+          ldd "$BIN"
+
+      - name: Smoke test (in-place)
+        run: |
+          set -euo pipefail
+          export NODESTONE_DATA_DIR="$RUNNER_TEMP/nodestone-data"
+          BIN="target/$RUST_TARGET/release/nodestone"
+          "$BIN" version
+          "$BIN" manifest
+          "$BIN" list
+
+      # Reproduce the release packaging layout (binary + runtime .so closure beside
+      # it, no LD_LIBRARY_PATH) and prove the binary runs purely off its $ORIGIN
+      # rpath.
+      - name: Packaged-layout runtime smoke
+        run: |
+          set -euo pipefail
+          BIN="target/$RUST_TARGET/release/nodestone"
+          STAGE="$RUNNER_TEMP/stage/linux-arm64"
+          mkdir -p "$STAGE"
+          cp "$BIN" "$STAGE/"
+          cp -a sdk/lib/*.so* "$STAGE/"
+          cp sdk/lib/ca-bundle.crt "$STAGE/" 2>/dev/null || true
+          python3 - "$STAGE" <<'PY'
+          import os, struct, sys
+
+          def elf_soname(path):
+              with open(path, "rb") as f:
+                  data = f.read()
+              if data[:4] != b"\x7fELF" or data[4] != 2:
+                  return None
+              endian = "<" if data[5] == 1 else ">"
+              e = struct.unpack_from(endian + "16sHHIQQQIHHHHHH", data, 0)
+              shoff, shentsize, shnum = e[6], e[11], e[12]
+              shs = [struct.unpack_from(endian + "IIQQQQIIQQ", data, shoff + i * shentsize) for i in range(shnum)]
+              for sh in shs:
+                  if sh[1] == 6:  # SHT_DYNAMIC
+                      strtab = shs[sh[6]]
+                      str_off = strtab[4]
+                      off, size = sh[4], sh[5]
+                      for j in range(size // 16):
+                          tag, val = struct.unpack_from(endian + "QQ", data, off + j * 16)
+                          if tag == 0:
+                              break
+                          if tag == 14:  # DT_SONAME
+                              end = data.find(b"\x00", str_off + val)
+                              return data[str_off + val:end].decode()
+              return None
+
+          stage = sys.argv[1]
+          for name in sorted(os.listdir(stage)):
+              if ".so" not in name:
+                  continue
+              p = os.path.join(stage, name)
+              if os.path.islink(p) or not os.path.isfile(p):
+                  continue
+              so = elf_soname(p)
+              if so and so != name:
+                  link = os.path.join(stage, so)
+                  if not os.path.exists(link):
+                      os.symlink(name, link)
+                      print(f"soname link {so} -> {name}")
+          PY
+          echo "=== staged files ==="
+          ls -la "$STAGE"
+          echo "=== run WITHOUT LD_LIBRARY_PATH (relies on \$ORIGIN rpath) ==="
+          ( unset LD_LIBRARY_PATH; export NODESTONE_DATA_DIR="$RUNNER_TEMP/nodestone-data"; cd "$STAGE" && ./nodestone version && ./nodestone manifest && ./nodestone list )
+
+  macos-arm64:
+    name: test (macos arm64)
+    if: ${{ inputs.platform == 'all' || inputs.platform == 'macos-arm64' }}
+    runs-on: macos-15
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUST_TARGET: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Fetch prebuilt native bundle
+        run: |
+          set -euo pipefail
+          tag="$(cat .github/native-tag)"
+          base="https://github.com/NodeStoneDev/NodeStoneSDK/releases/download/$tag"
+          curl -fsSL -o native.tar.gz "$base/nodestone-native-macos-universal2.tar.gz"
+          curl -fsSL -o native.tar.gz.sha256 "$base/nodestone-native-macos-universal2.tar.gz.sha256"
+          expected="$(awk '{print $1}' native.tar.gz.sha256)"
+          actual="$(shasum -a 256 native.tar.gz | awk '{print $1}')"
+          if [ "$actual" != "$expected" ]; then
+            echo "ERROR: native bundle sha256 mismatch: expected $expected, got $actual"
+            exit 1
+          fi
+          echo "native bundle $tag sha256 $actual"
+          mkdir -p sdk-src
+          tar -xzf native.tar.gz -C sdk-src
+          inner=""
+          for d in sdk-src/*/; do inner="${d%/}"; break; done
+          [ -n "$inner" ] || { echo "ERROR: native bundle has no top-level directory"; exit 1; }
+          mv "$inner" sdk
+          echo "--- sdk/lib ---"; ls -la sdk/lib
+
+      - name: Configure native env
+        run: |
+          echo "NODESTONE_SDK_DIR=$GITHUB_WORKSPACE/sdk" >> "$GITHUB_ENV"
+          if [ -f "$GITHUB_WORKSPACE/sdk/lib/ca-bundle.crt" ]; then
+            echo "NODESTONE_CA_BUNDLE=$GITHUB_WORKSPACE/sdk/lib/ca-bundle.crt" >> "$GITHUB_ENV"
+          fi
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Format check
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --target "$RUST_TARGET" -- -D warnings
+
+      - name: Build
+        run: cargo build --workspace --release --target "$RUST_TARGET"
+
+      - name: Test
+        run: DYLD_LIBRARY_PATH="$GITHUB_WORKSPACE/sdk/lib" cargo test --workspace --release --target "$RUST_TARGET"
+
+      - name: Linkage check
+        run: |
+          set -euo pipefail
+          BIN="target/$RUST_TARGET/release/nodestone"
+          echo "=== otool -L ==="
+          otool -L "$BIN"
+          otool -L "$BIN" | grep -q 'libnodestone' || { echo "ERROR: $BIN does not link libnodestone"; exit 1; }
+
+      - name: Smoke test (in-place)
+        run: |
+          set -euo pipefail
+          export NODESTONE_DATA_DIR="$RUNNER_TEMP/nodestone-data"
+          BIN="target/$RUST_TARGET/release/nodestone"
+          DYLD_LIBRARY_PATH="$GITHUB_WORKSPACE/sdk/lib" "$BIN" version
+          DYLD_LIBRARY_PATH="$GITHUB_WORKSPACE/sdk/lib" "$BIN" manifest
+          DYLD_LIBRARY_PATH="$GITHUB_WORKSPACE/sdk/lib" "$BIN" list
+
+      # Reproduce the release packaging layout (binary + dylibs beside it, no
+      # DYLD_LIBRARY_PATH) and prove the binary runs purely off its
+      # @executable_path rpath.
+      - name: Packaged-layout runtime smoke
+        run: |
+          set -euo pipefail
+          BIN="target/$RUST_TARGET/release/nodestone"
+          STAGE="$RUNNER_TEMP/stage/macos-arm64"
+          mkdir -p "$STAGE"
+          cp "$BIN" "$STAGE/"
+          cp -a sdk/lib/*.dylib* "$STAGE/"
+          cp sdk/lib/ca-bundle.crt "$STAGE/" 2>/dev/null || true
+          echo "=== staged files ==="
+          ls -la "$STAGE"
+          echo "=== run WITHOUT DYLD_LIBRARY_PATH (relies on @executable_path rpath) ==="
+          ( unset DYLD_LIBRARY_PATH; export NODESTONE_DATA_DIR="$RUNNER_TEMP/nodestone-data"; cd "$STAGE" && ./nodestone version && ./nodestone manifest && ./nodestone list )
+
+  macos-x86_64:
+    name: test (macos x86_64)
+    if: ${{ inputs.platform == 'all' || inputs.platform == 'macos-x86_64' }}
+    runs-on: macos-15-intel
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUST_TARGET: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+
+      - name: Fetch prebuilt native bundle
+        run: |
+          set -euo pipefail
+          tag="$(cat .github/native-tag)"
+          base="https://github.com/NodeStoneDev/NodeStoneSDK/releases/download/$tag"
+          curl -fsSL -o native.tar.gz "$base/nodestone-native-macos-universal2.tar.gz"
+          curl -fsSL -o native.tar.gz.sha256 "$base/nodestone-native-macos-universal2.tar.gz.sha256"
+          expected="$(awk '{print $1}' native.tar.gz.sha256)"
+          actual="$(shasum -a 256 native.tar.gz | awk '{print $1}')"
+          if [ "$actual" != "$expected" ]; then
+            echo "ERROR: native bundle sha256 mismatch: expected $expected, got $actual"
+            exit 1
+          fi
+          echo "native bundle $tag sha256 $actual"
+          mkdir -p sdk-src
+          tar -xzf native.tar.gz -C sdk-src
+          inner=""
+          for d in sdk-src/*/; do inner="${d%/}"; break; done
+          [ -n "$inner" ] || { echo "ERROR: native bundle has no top-level directory"; exit 1; }
+          mv "$inner" sdk
+          echo "--- sdk/lib ---"; ls -la sdk/lib
+
+      - name: Configure native env
+        run: |
+          echo "NODESTONE_SDK_DIR=$GITHUB_WORKSPACE/sdk" >> "$GITHUB_ENV"
+          if [ -f "$GITHUB_WORKSPACE/sdk/lib/ca-bundle.crt" ]; then
+            echo "NODESTONE_CA_BUNDLE=$GITHUB_WORKSPACE/sdk/lib/ca-bundle.crt" >> "$GITHUB_ENV"
+          fi
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Format check
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --target "$RUST_TARGET" -- -D warnings
+
+      - name: Build
+        run: cargo build --workspace --release --target "$RUST_TARGET"
+
+      - name: Test
+        run: DYLD_LIBRARY_PATH="$GITHUB_WORKSPACE/sdk/lib" cargo test --workspace --release --target "$RUST_TARGET"
+
+      - name: Linkage check
+        run: |
+          set -euo pipefail
+          BIN="target/$RUST_TARGET/release/nodestone"
+          echo "=== otool -L ==="
+          otool -L "$BIN"
+          otool -L "$BIN" | grep -q 'libnodestone' || { echo "ERROR: $BIN does not link libnodestone"; exit 1; }
+
+      - name: Smoke test (in-place)
+        run: |
+          set -euo pipefail
+          export NODESTONE_DATA_DIR="$RUNNER_TEMP/nodestone-data"
+          BIN="target/$RUST_TARGET/release/nodestone"
+          DYLD_LIBRARY_PATH="$GITHUB_WORKSPACE/sdk/lib" "$BIN" version
+          DYLD_LIBRARY_PATH="$GITHUB_WORKSPACE/sdk/lib" "$BIN" manifest
+          DYLD_LIBRARY_PATH="$GITHUB_WORKSPACE/sdk/lib" "$BIN" list
+
+      # Reproduce the release packaging layout (binary + dylibs beside it, no
+      # DYLD_LIBRARY_PATH) and prove the binary runs purely off its
+      # @executable_path rpath.
+      - name: Packaged-layout runtime smoke
+        run: |
+          set -euo pipefail
+          BIN="target/$RUST_TARGET/release/nodestone"
+          STAGE="$RUNNER_TEMP/stage/macos-x86_64"
+          mkdir -p "$STAGE"
+          cp "$BIN" "$STAGE/"
+          cp -a sdk/lib/*.dylib* "$STAGE/"
+          cp sdk/lib/ca-bundle.crt "$STAGE/" 2>/dev/null || true
+          echo "=== staged files ==="
+          ls -la "$STAGE"
+          echo "=== run WITHOUT DYLD_LIBRARY_PATH (relies on @executable_path rpath) ==="
+          ( unset DYLD_LIBRARY_PATH; export NODESTONE_DATA_DIR="$RUNNER_TEMP/nodestone-data"; cd "$STAGE" && ./nodestone version && ./nodestone manifest && ./nodestone list )
