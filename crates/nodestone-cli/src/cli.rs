@@ -60,6 +60,9 @@ pub enum Command {
 
     /// Run the long-lived seeder daemon (auto-download + seed the latest version).
     Daemon(DaemonArgs),
+
+    /// Benchmark download throughput across engines and source filters.
+    Matrix(MatrixArgs),
 }
 
 #[derive(Debug, Args)]
@@ -145,6 +148,113 @@ pub struct DaemonArgs {
     pub once: bool,
 }
 
+#[derive(Debug, Args)]
+#[command(about = "Benchmark download throughput across engines and source filters")]
+pub struct MatrixArgs {
+    /// Directory for caches, downloads and reports.
+    #[arg(
+        long,
+        global = true,
+        env = "NODESTONE_MATRIX_WORK",
+        default_value = "nodestone-matrix-work",
+        value_name = "DIR"
+    )]
+    pub work_dir: PathBuf,
+
+    /// Print machine-readable JSON instead of tables.
+    #[arg(long, global = true)]
+    pub json: bool,
+
+    #[command(subcommand)]
+    pub command: MatrixCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum MatrixCommand {
+    /// Report the linked SDK versions, which is the first thing to check.
+    Info,
+
+    /// List the torrents in the signed manifest.
+    List(MatrixListArgs),
+
+    /// Show the files a torrent contains, and how they map to sources.
+    Files(MatrixFilesArgs),
+
+    /// Run the throughput matrix.
+    Run(MatrixRunArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct MatrixListArgs {
+    /// Also print each torrent's delivery kind and size.
+    #[arg(long)]
+    pub long: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct MatrixFilesArgs {
+    /// Torrent hash, or a name as printed by `list`.
+    pub torrent: String,
+
+    /// Maximum files to print.
+    #[arg(long, default_value_t = 20, value_name = "N")]
+    pub limit: usize,
+}
+
+#[derive(Debug, Args)]
+pub struct MatrixRunArgs {
+    /// Torrent hash or name to measure.
+    #[arg(default_value = "minecraft-1.20-full")]
+    pub torrent: String,
+
+    /// Rounds per cell; the report keeps the best round.
+    #[arg(long, default_value_t = 1, value_name = "N")]
+    pub rounds: usize,
+
+    /// Restrict to these engines (plain, ns). Repeatable.
+    #[arg(long, value_name = "ENGINE")]
+    pub engine: Vec<String>,
+
+    /// Restrict to these source filters (origin, mirror, both). Repeatable.
+    #[arg(long, value_name = "FILTER")]
+    pub sources: Vec<String>,
+
+    /// Measure at most this many files, spread across the torrent.
+    #[arg(long, value_name = "N")]
+    pub max_files: Option<usize>,
+
+    /// Measure at most this many bytes.
+    #[arg(long, value_name = "BYTES")]
+    pub max_bytes: Option<i64>,
+
+    /// Wall-clock seconds before a cell is abandoned (0 disables the deadline).
+    #[arg(long, default_value_t = 600, value_name = "SECONDS")]
+    pub timeout: u64,
+
+    /// Keep each cell's downloaded files instead of deleting them.
+    #[arg(long)]
+    pub keep: bool,
+
+    /// Write the full report to this file (JSON when it ends in .json).
+    #[arg(long, value_name = "FILE")]
+    pub out: Option<PathBuf>,
+
+    /// Only print the cell ids that would run, then exit.
+    #[arg(long)]
+    pub dry_run: bool,
+
+    /// Explain what each cell did instead of only reporting its number.
+    /// Repeat for more detail: -v adds failures and the SDK's own log, -vv adds
+    /// every URL attempt.
+    #[arg(short, long, action = clap::ArgAction::Count)]
+    pub verbose: u8,
+
+    /// Payload-stall window for `ns` cells, in seconds: unset or 0 uses the
+    /// SDK's default (30), a negative value disables the check.
+    #[arg(long, allow_hyphen_values = true, value_name = "SECONDS")]
+    pub stall_timeout: Option<i64>,
+}
+
 /// Resolve CLI options into a concrete [`nodestone_core::Config`].
 pub fn build_config(cli: &Cli) -> nodestone_core::Config {
     let data_dir = default_data_dir();
@@ -207,5 +317,187 @@ pub fn run() -> i32 {
                 _ => 1,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+    use std::path::PathBuf;
+
+    fn parse(argv: &[&str]) -> Cli {
+        Cli::try_parse_from(argv).expect("arguments should parse")
+    }
+
+    fn matrix(args: Cli) -> MatrixArgs {
+        match args.command {
+            Command::Matrix(matrix) => matrix,
+            other => panic!("expected matrix, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn matrix_info_uses_the_work_dir_default() {
+        let args = matrix(parse(&["nodestone", "matrix", "info"]));
+        assert_eq!(args.work_dir, PathBuf::from("nodestone-matrix-work"));
+        assert!(!args.json);
+        assert!(matches!(args.command, MatrixCommand::Info));
+    }
+
+    #[test]
+    fn matrix_list_accepts_global_options_anywhere() {
+        let before = matrix(parse(&[
+            "nodestone",
+            "matrix",
+            "--work-dir",
+            "w",
+            "--json",
+            "list",
+            "--long",
+        ]));
+        assert_eq!(before.work_dir, PathBuf::from("w"));
+        assert!(before.json);
+        assert!(matches!(
+            before.command,
+            MatrixCommand::List(MatrixListArgs { long: true })
+        ));
+
+        let after = matrix(parse(&[
+            "nodestone",
+            "matrix",
+            "list",
+            "--json",
+            "--work-dir",
+            "w",
+        ]));
+        assert_eq!(after.work_dir, PathBuf::from("w"));
+        assert!(after.json);
+    }
+
+    #[test]
+    fn matrix_files_defaults_to_twenty_entries() {
+        let args = matrix(parse(&["nodestone", "matrix", "files", "abc"]));
+        match args.command {
+            MatrixCommand::Files(files) => {
+                assert_eq!(files.torrent, "abc");
+                assert_eq!(files.limit, 20);
+            }
+            other => panic!("expected files, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn matrix_run_defaults_match_the_published_matrix() {
+        let args = matrix(parse(&["nodestone", "matrix", "run"]));
+        match args.command {
+            MatrixCommand::Run(run) => {
+                assert_eq!(run.torrent, "minecraft-1.20-full");
+                assert_eq!(run.rounds, 1);
+                assert!(run.engine.is_empty());
+                assert!(run.sources.is_empty());
+                assert_eq!(run.max_files, None);
+                assert_eq!(run.max_bytes, None);
+                assert_eq!(run.timeout, 600);
+                assert!(!run.keep);
+                assert_eq!(run.out, None);
+                assert!(!run.dry_run);
+                assert_eq!(run.verbose, 0);
+                assert_eq!(run.stall_timeout, None);
+            }
+            other => panic!("expected run, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn matrix_run_parses_every_flag() {
+        let args = matrix(parse(&[
+            "nodestone",
+            "matrix",
+            "run",
+            "minecraft-1.21-full",
+            "--rounds",
+            "2",
+            "--engine",
+            "plain",
+            "--engine",
+            "ns",
+            "--sources",
+            "origin",
+            "--sources",
+            "mirror",
+            "--max-files",
+            "3",
+            "--max-bytes",
+            "1024",
+            "--timeout",
+            "5",
+            "--keep",
+            "--out",
+            "report.json",
+            "--dry-run",
+            "-vv",
+            "--stall-timeout",
+            "-1",
+        ]));
+        match args.command {
+            MatrixCommand::Run(run) => {
+                assert_eq!(run.torrent, "minecraft-1.21-full");
+                assert_eq!(run.rounds, 2);
+                assert_eq!(run.engine, ["plain", "ns"]);
+                assert_eq!(run.sources, ["origin", "mirror"]);
+                assert_eq!(run.max_files, Some(3));
+                assert_eq!(run.max_bytes, Some(1024));
+                assert_eq!(run.timeout, 5);
+                assert!(run.keep);
+                assert_eq!(run.out, Some(PathBuf::from("report.json")));
+                assert!(run.dry_run);
+                assert_eq!(run.verbose, 2);
+                assert_eq!(run.stall_timeout, Some(-1));
+            }
+            other => panic!("expected run, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn stall_timeout_zero_is_distinct_from_unset() {
+        let args = matrix(parse(&[
+            "nodestone",
+            "matrix",
+            "run",
+            "--stall-timeout",
+            "0",
+        ]));
+        match args.command {
+            MatrixCommand::Run(run) => assert_eq!(run.stall_timeout, Some(0)),
+            other => panic!("expected run, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn run_help_describes_timeout_and_stall_semantics() {
+        let mut command = Cli::command();
+        let matrix = command.find_subcommand_mut("matrix").unwrap();
+        let run = matrix.find_subcommand_mut("run").unwrap();
+
+        let timeout = run
+            .get_arguments()
+            .find(|arg| arg.get_id() == "timeout")
+            .and_then(|arg| arg.get_help())
+            .expect("timeout help")
+            .to_string();
+        assert!(timeout.contains("Wall-clock"), "{timeout}");
+        assert!(timeout.contains("0 disables"), "{timeout}");
+
+        let stall = run
+            .get_arguments()
+            .find(|arg| arg.get_id() == "stall_timeout")
+            .and_then(|arg| arg.get_help())
+            .expect("stall-timeout help")
+            .to_string();
+        assert!(stall.contains("unset or 0 uses"), "{stall}");
+        assert!(stall.contains("SDK's default (30)"), "{stall}");
+        assert!(stall.contains("negative value disables"), "{stall}");
+        assert!(!stall.contains("0 or negative disables"), "{stall}");
     }
 }
