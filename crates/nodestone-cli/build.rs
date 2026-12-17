@@ -10,6 +10,10 @@
 //!
 //! On Windows this is a no-op: the DLL search path picks up siblings of the exe
 //! automatically, and there is no rpath concept.
+//!
+//! On macOS the SDK's install name is `@rpath/libnodestone.0.dylib`; the release
+//! tarball places the dylib closure beside the binary, so the executable needs
+//! an `@executable_path` rpath entry to resolve it without DYLD_LIBRARY_PATH.
 
 use std::env;
 
@@ -22,5 +26,7 @@ fn main() {
         // placing `--disable-new-dtags` here wins over any earlier `--enable-...`.
         println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN");
         println!("cargo:rustc-link-arg=-Wl,--disable-new-dtags");
+    } else if target_os == "macos" {
+        println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path");
     }
 }
