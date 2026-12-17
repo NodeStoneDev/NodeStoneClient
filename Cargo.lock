@@ -354,7 +354,7 @@ dependencies = [
 [[package]]
 name = "nodestone-core"
 version = "0.4.0"
-source = "git+https://github.com/NodeStoneDev/NodeStoneSDK?tag=native-v0.4.0#f8befb914c37640e4762edec3658f6866c5414ed"
+source = "git+https://github.com/NodeStoneDev/NodeStoneSDK?tag=native-v0.4.0#2be1f01482eb160007f91481df68782b2bf6cb6c"
 dependencies = [
  "nodestone-sys",
  "serde",
@@ -375,7 +375,7 @@ dependencies = [
 [[package]]
 name = "nodestone-sys"
 version = "0.4.0"
-source = "git+https://github.com/NodeStoneDev/NodeStoneSDK?tag=native-v0.4.0#f8befb914c37640e4762edec3658f6866c5414ed"
+source = "git+https://github.com/NodeStoneDev/NodeStoneSDK?tag=native-v0.4.0#2be1f01482eb160007f91481df68782b2bf6cb6c"
 
 [[package]]
 name = "once_cell"
