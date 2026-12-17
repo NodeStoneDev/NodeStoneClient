@@ -1,3 +1,47 @@
+# 升级到 NodeStoneSDK 0.4.0
+
+0.4.0 再次破坏 C ABI，同时把 Rust 绑定从本仓库搬到 SDK 仓库的 `bindings/rust/`。
+
+## C ABI 变化
+
+| 结构体 | 0.3.0 | 0.4.0 | 说明 |
+| --- | --- | --- | --- |
+| `NodestoneOptions` | 144 | 200 | 尾部追加 `metadata_verification`、`metadata_base_url`、`metadata_timeout_seconds`、`version_metadata_ids`、`version_metadata_id_count`、`web_seed_stall_timeout_seconds`、`web_seed_stall_rate_bytes`、`web_seed_dwell_seconds`、`web_seed_stall_limit` 九个字段 |
+| `NodestoneBatchResult` | 40 | 48 | 追加 `files_verified`、`files_unverifiable` |
+| `NodestoneSeedVersionResult` | — | 88 | 新增（本仓库的 `nodestone-core` 未封装 `seedVersion`） |
+
+开关字段的数值约定也变了：0.3.0 用 `-1` 表示默认、`0` 关闭、`1` 打开；0.4.0 改成 `0` 未设置、`1` 打开（`NODESTONE_ON`）、`2` 关闭（`NODESTONE_OFF`）。`source_filter` 从 0=both / 1=mirrors / 2=origin 改为 0=默认 / 1=both / 2=mirrors / 3=origin。`nodestone_options_init()` 会按库侧 200 字节写满，旧的 144 字节 Rust 结构体会被越界写；新版 `nodestone-sys` 已带 200 字节定义，并改用带尺寸参数的 `nodestone_options_init_ex` / `nodestone_client_create_multi_ex`，`nodestone-sys/tests/layout.rs` 守住尺寸与偏移。
+
+## Rust 绑定搬到 SDK 仓库
+
+本仓库不再包含 `crates/nodestone-sys` 和 `crates/nodestone-core`。它们现在是 NodeStoneSDK 仓库的 `bindings/rust/nodestone-sys` / `bindings/rust/nodestone-core`（版本号与 SDK 一致），客户端通过 Cargo git 依赖固定在 `native-vX.Y.Z` tag 上：
+
+```toml
+nodestone-core = { git = "https://github.com/NodeStoneDev/NodeStoneSDK", tag = "native-v0.4.0" }
+```
+
+`Cargo.lock` 会把它固定到确切 commit。本仓库保留 `nodestone-cli` 与 `nodestone-matrix` 两个 crate。0.4.0 的 Rust 绑定只做 ABI 对齐，不新增 metadata 校验 / `seed_version` / `set_options` 等 0.4.0 新能力的封装；`Provider::minecraft()` 的默认 URL 与 key 保持不变。
+
+## 客户端侧的变化
+
+* `crates/nodestone-cli/build.rs`：macOS 增加 `@executable_path` rpath。
+* 新增 Linux arm64 与 macOS universal2 的发布产物（详见 README）。
+* `.github/native-tag` 与 `Cargo.toml` 中 `nodestone-core` 的 git tag 都指向 `native-v0.4.0`。
+
+## 切换原生包的规程（0.4.0 起）
+
+1. SDK 打出 `native-vX.Y.Z`，并在 release 页确认产物齐全（`native.json`、`.sha256`、目标平台资产）。
+2. 把 `.github/native-tag` 改成 `native-vX.Y.Z`。
+3. 把 `Cargo.toml` 中 `nodestone-core` 的 git tag 改成同一个 `native-vX.Y.Z`。
+4. 升 `Cargo.toml` 的 `[workspace.package] version`，运行 `cargo update -p nodestone-core`（或 `cargo test`）让 `Cargo.lock` 跟上，再跑 `fmt` / `clippy` / `test`。
+5. 打 `vX.Y.Z` tag 触发 `release.yml`。
+
+不再需要在客户端修改 FFI 结构体：尺寸与偏移由 SDK 仓库的 `bindings/rust/nodestone-sys/tests/layout.rs` 守着，SDK CI 会在 Windows 和 Linux x64 上跑 Rust 的 `fmt` / `clippy` / `test`。
+
+---
+
+以下 0.3.0 / 0.2.0 章节是改动当时的历史记录；0.4.0 起 Rust 绑定已迁到 SDK 仓库，文中涉及的 `crates/nodestone-sys` / `crates/nodestone-core` 路径已不存在。
+
 # 升级到 NodeStoneSDK 0.3.0
 
 0.3.0 是第一次**破坏 C ABI** 的升级，所以客户端侧不能只改 pin：结构体尺寸全变了，而 SDK 无法知道调用方传进来的结构体有多大。
