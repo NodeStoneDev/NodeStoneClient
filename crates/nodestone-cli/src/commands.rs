@@ -23,6 +23,7 @@ pub fn dispatch(cli: &Cli) -> Result<i32> {
         Command::Status(args) => cmd_status(cli, args),
         Command::Remove(args) => cmd_remove(cli, args),
         Command::Daemon(args) => cmd_daemon(cli, args),
+        Command::Matrix(args) => Ok(crate::matrix::run(args)),
     }
 }
 

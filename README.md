@@ -18,6 +18,7 @@ NodeStone 生态的 Minecraft Java 版下载 / 做种客户端。它基于 [Node
 crates/
 ├── nodestone-sys   # 手写的 SDK C ABI extern "C" 绑定 + build.rs（定位/搬运原生 DLL）
 ├── nodestone-core  # 安全封装：Client / 类型 / 错误 / 配置
+├── nodestone-matrix # 吞吐矩阵基准：plain / ns 引擎、抽样、报告（`nodestone matrix`）
 └── nodestone-cli   # clap 命令行前端 + daemon
 ```
 
@@ -110,11 +111,20 @@ nodestone daemon --once                 # 只跑一轮（测试 / cron）
 nodestone daemon --all                  # 做种清单里所有 torrent（全量 seeder）
 nodestone daemon --all --no-download    # 只做种本地已有的文件（如复用的文件缓存）
 nodestone daemon --name minecraft-1.21-full --refresh-interval 300 --no-download
+
+# 吞吐矩阵（从 Tongstone 工具移植，见 docs/matrix.md）
+nodestone matrix info                                   # 链接的 SDK / NCP / libtorrent 版本
+nodestone matrix list                                   # 清单里的 torrent
+nodestone matrix files minecraft-1.21-full --limit 10   # 文件与源覆盖
+nodestone matrix run minecraft-1.21-full --engine plain --sources origin --max-files 20 --timeout 300
+nodestone matrix run minecraft-1.21-full --engine ns --sources both --stall-timeout -1 --dry-run
 ```
 
 全局选项：`--cache-dir`、`--download-dir`、`--state-file`、`--tracker <URL>`（可重复，追加到每个种子）、`-q/--quiet`。
 
 数据目录默认 `%LOCALAPPDATA%\NodeStone`（可用 `NODESTONE_DATA_DIR` 覆盖），内含 `cache/`、`downloads/`、`state.json`。
+`matrix` 另接受 `--work-dir`（环境变量 `NODESTONE_MATRIX_WORK`，默认 `nodestone-matrix-work`）和 `--json`；
+完整选项与超时语义见 [docs/matrix.md](docs/matrix.md)。
 
 ## 做种与 daemon 的工作方式
 
