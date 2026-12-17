@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/nodestone-sys",
     "crates/nodestone-core",
+    "crates/nodestone-matrix",
     "crates/nodestone-cli",
 ]
 
@@ -17,11 +18,13 @@ authors = ["Nodestone contributors"]
 [workspace.dependencies]
 nodestone-sys = { path = "crates/nodestone-sys" }
 nodestone-core = { path = "crates/nodestone-core" }
+nodestone-matrix = { path = "crates/nodestone-matrix" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "env"] }
+ureq = { version = "2", features = ["json", "tls"] }
 
 [profile.release]
 lto = "thin"

@@ -6,6 +6,7 @@
 
 mod cli;
 mod commands;
+mod matrix;
 mod output;
 mod state;
 
