@@ -1,203 +1,182 @@
 name: release
 
-# Publishes prebuilt binary bundles for each `v*` tag:
-#   * nodestone-<ver>-windows-x64.zip         (nodestone.exe + native DLL closure + headers)
-#   * nodestone-<ver>-linux-x64.tar.gz        (nodestone + native .so closure + headers + README)
-#   * nodestone-<ver>-linux-arm64.tar.gz      (nodestone + native .so closure + headers + README)
-#   * nodestone-<ver>-macos-universal2.tar.gz (universal nodestone + native dylib + headers + README)
+# Publishes the `nodestone` CLI built from source for each `v*` tag:
+#   * nodestone-<ver>-windows-x64.zip
+#   * nodestone-<ver>-linux-x64.tar.gz
+#   * nodestone-<ver>-linux-arm64.tar.gz
+#   * nodestone-<ver>-macos-arm64.tar.gz
 # plus a matching .sha256 for each archive. Every packaging job publishes to the
-# SAME release; they race-safely create-or-reuse it (`gh release view || gh
-# release create`) and then `gh release upload --clobber` their own assets.
+# SAME GitHub pre-release; they race-safely create-or-reuse it (`gh release view
+# || gh release create --prerelease`) and then `gh release upload --clobber`
+# their own assets.
 #
-# A ca-bundle.crt is copied when the bundle ships one, and skipped when it does
-# not: SDK 0.2.0 verifies TLS against the system trust store.
+# 0.5.0 "Rust core" packaging: the client no longer consumes 0.4's prebuilt
+# nodestone-native-* bundles. The SDK source is checked out beside the client
+# (NodeStoneSDK/) at the ref pinned by .github/native-tag (currently
+# `native-v0.5.0-pre.1`; workflow_dispatch may override it via `sdk_ref`), and
+# each job builds the pinned libtorrent fork as a shared library exactly the way
+# NodeStoneSDK's own ci.yml does. Each archive carries the binary, the
+# non-system runtime libraries copied beside it (libtorrent and its non-system
+# closure; system libraries such as glibc, macOS system dylibs and Windows
+# system DLLs are not bundled), README.txt, VERSION and LICENSE. The binary is
+# self-contained inside the extracted directory: its rpath is $ORIGIN
+# (DT_RPATH, transitive) on Linux, @executable_path on macOS, and sibling DLL
+# lookup on Windows — no LD_LIBRARY_PATH / DYLD_LIBRARY_PATH needed.
 #
-# The native layer comes from NodeStoneSDK's prebuilt `native-v*` release, so these
-# jobs only build the Rust workspace. The tag to build against lives in
-# .github/native-tag (one line, no comments), which CI reads too, so the two
-# workflows can never disagree about which bundle they used.
+# glibc floor: both Linux archives are built on Ubuntu 22.04 runners (x64 and
+# the native arm64 `ubuntu-22.04-arm`), so their glibc requirement stays at
+# >= 2.35 to match the SDK. Do not move these jobs to a newer Ubuntu runner.
 #
-# glibc floor: both Linux bundles are built on Ubuntu 22.04 runners (x64 and the
-# native arm64 `ubuntu-22.04-arm`), so their glibc requirement stays at >= 2.35 to
-# match the SDK. Do not lower this floor without rebuilding the SDK.
+# Omitted targets: macOS x86_64 / universal2 is NOT built by this workflow.
+# 0.5.0 builds libtorrent and the non-system dylib closure per architecture;
+# joining an Intel slice would require a second (macos-15-intel) source build
+# and lipo of the binary plus that dependency closure. Only macOS arm64
+# (macos-15) is published for now. Windows x64, Linux x64 and Linux arm64 are
+# all built from source as before.
 #
-# macOS: the release binary is universal2 — thin x86_64 and arm64 binaries are
-# built on `macos-15-intel` and `macos-15` and joined with `lipo` in
-# `macos-bundle`. The SDK bundle is itself universal2, so both slices link the
-# same `libnodestone.dylib`. Minimum macOS is 11.0; the package is unsigned and
-# not notarized (the README tells users how to clear the quarantine attribute).
+# macOS: the binary is built on macos-15 (Apple Silicon); the archive's
+# minimum macOS follows the build host/toolchain (currently macOS 15). The
+# package is ad-hoc signed but not notarized; the README tells users how to
+# clear the quarantine attribute.
+#
+# workflow_dispatch: useful for dry-run builds without publishing — provide
+# `release_tag` (a v* tag) to publish, or omit it to build/smoke-test only.
+# `sdk_ref` overrides the .github/native-tag pin.
 
 on:
   push:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "v* tag to publish on workflow_dispatch (empty = build only, no publish)"
+        required: false
+        type: string
+      sdk_ref:
+        description: "NodeStoneSDK ref to build against (default: .github/native-tag)"
+        required: false
+        type: string
 
 permissions:
   contents: write
 
 jobs:
-  windows:
-    name: package (windows x86_64)
-    runs-on: windows-latest
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust (stable, gnu)
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-pc-windows-gnu
-
-      - name: Install MSYS2 gcc (gnu link target)
-        uses: msys2/setup-msys2@v2
-        with:
-          msystem: UCRT64
-          update: false
-          install: >-
-            mingw-w64-ucrt-x86_64-gcc
-            unzip
-            zip
-
-      - name: Fetch prebuilt native bundle
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $tag = (Get-Content .github/native-tag -Raw).Trim()
-          $base = "https://github.com/NodeStoneDev/NodeStoneSDK/releases/download/$tag"
-          Invoke-WebRequest -Uri "$base/nodestone-native-windows-x64.zip" -OutFile native.zip
-          Invoke-WebRequest -Uri "$base/nodestone-native-windows-x64.zip.sha256" -OutFile native.zip.sha256
-          # A released bundle must be byte-identical to the one its own .sha256
-          # describes before it is allowed to become part of a client release.
-          $expected = ((Get-Content native.zip.sha256 -Raw).Trim() -split '\s+')[0].ToLower()
-          $actual = (Get-FileHash native.zip -Algorithm SHA256).Hash.ToLower()
-          if ($actual -ne $expected) {
-            throw "native bundle sha256 mismatch: expected $expected, got $actual"
-          }
-          Write-Host "native bundle $tag sha256 $actual"
-          Expand-Archive -Path native.zip -DestinationPath "$env:GITHUB_WORKSPACE/sdk-src"
-          $inner = Get-ChildItem "$env:GITHUB_WORKSPACE/sdk-src" -Directory | Select-Object -First 1
-          Move-Item $inner.FullName "$env:GITHUB_WORKSPACE/sdk"
-
-      - name: Configure native env
-        shell: bash
-        run: |
-          echo "NODESTONE_SDK_DIR=$GITHUB_WORKSPACE/sdk" >> "$GITHUB_ENV"
-          echo "C:/msys64/ucrt64/bin" >> "$GITHUB_PATH"
-
-      - name: Build release binary
-        run: cargo build --workspace --release --target x86_64-pc-windows-gnu
-
-      - name: Assemble distributable
-        run: |
-          set -euo pipefail
-          VERSION="${GITHUB_REF_NAME#v}"
-          OUT="dist/nodestone-${VERSION}-windows-x64"
-          mkdir -p "$OUT"
-          cp target/x86_64-pc-windows-gnu/release/nodestone.exe "$OUT/"
-          cp sdk/bin/*.dll "$OUT/"
-          # Optional since SDK 0.2.0: the bundle may carry no CA bundle at all.
-          cp sdk/bin/ca-bundle.crt "$OUT/" 2>/dev/null || true
-          cp sdk/include/nodestone/*.h "$OUT/" 2>/dev/null || true
-          cat > "$OUT/README.txt" <<EOF
-          nodestone ${VERSION} (Windows x86_64)
-
-          Run: nodestone.exe --help
-          The DLLs in this folder must stay next to nodestone.exe. A ca-bundle.crt,
-          when present, is used in addition to the system trust store.
-
-          Commands: version, manifest, list, download, seed, status, daemon
-          Docs: https://github.com/NodeStoneDev/NodeStoneClient
-          EOF
-          echo "$VERSION" > "$OUT/VERSION"
-          # Zip + hash with Python: `zip` is not present in Git Bash on the runner.
-          python - "$OUT" "dist/nodestone-${VERSION}-windows-x64.zip" <<'PY'
-          import os, sys, zipfile, hashlib
-          src, out = sys.argv[1], sys.argv[2]
-          base = os.path.basename(src)
-          with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-              for dp, _, fs in os.walk(src):
-                  for f in sorted(fs):
-                      p = os.path.join(dp, f)
-                      z.write(p, os.path.join(base, os.path.relpath(p, src)))
-          h = hashlib.sha256(open(out, "rb").read()).hexdigest()
-          with open(out + ".sha256", "w") as fh:
-              fh.write(f"{h}  {os.path.basename(out)}\n")
-          print(f"{h}  {os.path.basename(out)}")
-          PY
-
-      - name: Publish release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          export PATH="/c/Program Files/GitHub CLI:$PATH"
-          cd dist
-          # Race-safe: either platform job may create the release first.
-          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "$GITHUB_REF_NAME" \
-              --title "nodestone $GITHUB_REF_NAME" \
-              --repo "$GITHUB_REPOSITORY" \
-              --generate-notes \
-              --verify-tag || true
-          fi
-          gh release upload "$GITHUB_REF_NAME" \
-            nodestone-*-windows-x64.zip \
-            nodestone-*-windows-x64.zip.sha256 \
-            --clobber --repo "$GITHUB_REPOSITORY"
-
-  linux:
+  linux-x64:
     name: package (linux x86_64)
-    # Pinned to 22.04 to keep the glibc floor at 2.35, matching the SDK bundle.
+    # Pinned to 22.04 to keep the glibc floor at 2.35, matching the SDK.
     runs-on: ubuntu-22.04
     defaults:
       run:
-        shell: bash
+        working-directory: client
     env:
       RUST_TARGET: x86_64-unknown-linux-gnu
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout client
+        uses: actions/checkout@v4
+        with:
+          path: client
+
+      - name: Resolve release tag
+        id: release
+        env:
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            TAG="$GITHUB_REF_NAME"
+          else
+            TAG="${INPUT_RELEASE_TAG:-}"
+          fi
+          if [ -z "$TAG" ]; then
+            echo "RELEASE_TAG=" >> "$GITHUB_ENV"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+            [ -n "$VERSION" ] || { echo "ERROR: cannot read workspace version from Cargo.toml"; exit 1; }
+            echo "RELEASE_VERSION=$VERSION" >> "$GITHUB_ENV"
+            echo "workflow_dispatch without release_tag: build and smoke-test only, no publish (version $VERSION)"
+            exit 0
+          fi
+          case "$TAG" in
+            v*) ;;
+            *) echo "ERROR: release tag must start with v: $TAG"; exit 1 ;;
+          esac
+          VERSION="${TAG#v}"
+          WS_VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          if [ "$VERSION" != "$WS_VERSION" ]; then
+            echo "ERROR: tag $TAG implies version $VERSION but Cargo.toml is $WS_VERSION"
+            exit 1
+          fi
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+          echo "RELEASE_VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "release tag: $TAG (version $VERSION)"
+
+      - name: Resolve SDK ref
+        id: sdk
+        env:
+          INPUT_SDK_REF: ${{ inputs.sdk_ref }}
+        run: |
+          set -euo pipefail
+          pin="$(tr -d '[:space:]' < .github/native-tag)"
+          [ -n "$pin" ] || { echo "ERROR: .github/native-tag is empty"; exit 1; }
+          if [ -n "${INPUT_SDK_REF:-}" ]; then
+            ref="$INPUT_SDK_REF"
+            echo "using workflow_dispatch sdk_ref override: $ref"
+          else
+            ref="$pin"
+            echo "using .github/native-tag pin: $ref"
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout NodeStoneSDK (Rust core source)
+        uses: actions/checkout@v4
+        with:
+          repository: NodeStoneDev/NodeStoneSDK
+          ref: ${{ steps.sdk.outputs.ref }}
+          path: NodeStoneSDK
 
       - name: Install Rust (stable)
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-unknown-linux-gnu
 
-      - name: Fetch prebuilt native bundle
+      - name: Install libtorrent build dependencies
         run: |
           set -euo pipefail
-          tag="$(cat .github/native-tag)"
-          base="https://github.com/NodeStoneDev/NodeStoneSDK/releases/download/$tag"
-          curl -fsSL -o native.tar.gz "$base/nodestone-native-linux-x64.tar.gz"
-          curl -fsSL -o native.tar.gz.sha256 "$base/nodestone-native-linux-x64.tar.gz.sha256"
-          expected="$(awk '{print $1}' native.tar.gz.sha256)"
-          actual="$(sha256sum native.tar.gz | awk '{print $1}')"
-          if [ "$actual" != "$expected" ]; then
-            echo "ERROR: native bundle sha256 mismatch: expected $expected, got $actual"
-            exit 1
-          fi
-          echo "native bundle $tag sha256 $actual"
-          mkdir -p sdk-src
-          tar -xzf native.tar.gz -C sdk-src
-          inner="$(find sdk-src -maxdepth 1 -mindepth 1 -type d | head -n1)"
-          mv "$inner" sdk
-          echo "--- sdk/lib ---"; ls -la sdk/lib
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build git pkg-config \
+            libboost-dev libssl-dev libsqlite3-dev zlib1g-dev
 
-      - name: Configure native env
+      - name: Build pinned libtorrent (shared)
         run: |
-          echo "NODESTONE_SDK_DIR=$GITHUB_WORKSPACE/sdk" >> "$GITHUB_ENV"
-          # Optional override only: the SDK verifies TLS against the system trust
-          # store, so a bundle that is not shipped must not fail the build.
-          if [ -f "$GITHUB_WORKSPACE/sdk/lib/ca-bundle.crt" ]; then
-            echo "NODESTONE_CA_BUNDLE=$GITHUB_WORKSPACE/sdk/lib/ca-bundle.crt" >> "$GITHUB_ENV"
-          fi
+          set -euo pipefail
+          LT_SRC="$RUNNER_TEMP/libtorrent-ns"
+          LT_BUILD="$RUNNER_TEMP/libtorrent-build"
+          LT_PREFIX="$RUNNER_TEMP/lt-install"
+          bash ../NodeStoneSDK/scripts/fetch-libtorrent.sh "$LT_SRC"
+          cmake -S "$LT_SRC" -B "$LT_BUILD" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$LT_PREFIX" \
+            -DCMAKE_INSTALL_LIBDIR=lib \
+            -DBUILD_SHARED_LIBS=ON \
+            -Dwebtorrent=OFF \
+            -Dbuild_tests=OFF \
+            -Dbuild_examples=OFF \
+            -Dbuild_tools=OFF \
+            -Dpython-bindings=OFF
+          cmake --build "$LT_BUILD"
+          cmake --install "$LT_BUILD"
+          {
+            echo "NODESTONE_LIBTORRENT_PREFIX=$LT_PREFIX"
+            echo "RUSTFLAGS=-L native=$LT_PREFIX/lib -C link-arg=-Wl,-rpath,\$ORIGIN -C link-arg=-Wl,--disable-new-dtags"
+          } >> "$GITHUB_ENV"
 
       - name: Build release binary
         run: cargo build --workspace --release --target "$RUST_TARGET"
 
-      - name: Verify \$ORIGIN rpath is baked in
+      - name: Verify DT_RPATH is baked in with $ORIGIN
         run: |
           set -euo pipefail
           BIN="target/$RUST_TARGET/release/nodestone"
@@ -205,86 +184,54 @@ jobs:
           readelf -d "$BIN" | grep -Ei 'rpath|runpath' || { echo "ERROR: no rpath on $BIN"; exit 1; }
           # We force the classic DT_RPATH (transitive) rather than DT_RUNPATH.
           readelf -d "$BIN" | grep -q 'RPATH' || { echo "ERROR: expected DT_RPATH (transitive), found only RUNPATH"; exit 1; }
+          readelf -d "$BIN" | grep -Fq 'Library rpath: [$ORIGIN]' || { echo "ERROR: rpath is not exactly \$ORIGIN"; exit 1; }
 
       - name: Assemble distributable
         run: |
           set -euo pipefail
-          VERSION="${GITHUB_REF_NAME#v}"
+          VERSION="$RELEASE_VERSION"
           OUT="dist/nodestone-${VERSION}-linux-x64"
           mkdir -p "$OUT"
-          cp "target/$RUST_TARGET/release/nodestone" "$OUT/"
-          # Full runtime .so closure, shipped next to the binary. -a keeps the
-          # bundle's own symlinks; the python pass below fills in the SONAME
-          # symlinks the bundle does not ship.
-          cp -a sdk/lib/*.so* "$OUT/"
-          # Optional since SDK 0.2.0 (system trust store is the default).
-          cp sdk/lib/ca-bundle.crt "$OUT/" 2>/dev/null || true
-          cp sdk/include/nodestone/*.h "$OUT/" 2>/dev/null || true
-
-          # Create a SONAME symlink for every ELF .so whose DT_SONAME differs from
-          # its filename (e.g. libcurl.so.4 -> libcurl.so.4.7.0). Without these the
-          # loader cannot satisfy DT_NEEDED by name at extraction time.
-          python3 - "$OUT" <<'PY'
-          import os, struct, sys
-
-          def elf_soname(path):
-              with open(path, "rb") as f:
-                  data = f.read()
-              if data[:4] != b"\x7fELF" or data[4] != 2:
-                  return None
-              endian = "<" if data[5] == 1 else ">"
-              e = struct.unpack_from(endian + "16sHHIQQQIHHHHHH", data, 0)
-              shoff, shentsize, shnum = e[6], e[11], e[12]
-              shs = [struct.unpack_from(endian + "IIQQQQIIQQ", data, shoff + i * shentsize) for i in range(shnum)]
-              for sh in shs:
-                  if sh[1] == 6:  # SHT_DYNAMIC
-                      strtab = shs[sh[6]]
-                      str_off = strtab[4]
-                      off, size = sh[4], sh[5]
-                      for j in range(size // 16):
-                          tag, val = struct.unpack_from(endian + "QQ", data, off + j * 16)
-                          if tag == 0:
-                              break
-                          if tag == 14:  # DT_SONAME
-                              end = data.find(b"\x00", str_off + val)
-                              return data[str_off + val:end].decode()
-              return None
-
-          stage = sys.argv[1]
-          for name in sorted(os.listdir(stage)):
-              if ".so" not in name:
-                  continue
-              p = os.path.join(stage, name)
-              if os.path.islink(p) or not os.path.isfile(p):
-                  continue
-              so = elf_soname(p)
-              if so and so != name:
-                  link = os.path.join(stage, so)
-                  if not os.path.exists(link):
-                      os.symlink(name, link)
-                      print(f"soname link {so} -> {name}")
-          PY
+          BIN="target/$RUST_TARGET/release/nodestone"
+          cp "$BIN" "$OUT/nodestone"
+          # Copy the non-system runtime closure (libtorrent-rasterbar and
+          # anything else outside /lib, /lib64, /usr/lib, /usr/lib64). glibc and
+          # other system libraries are deliberately NOT bundled: the glibc floor
+          # is the Ubuntu 22.04 baseline.
+          LIBS="$(LD_LIBRARY_PATH="$NODESTONE_LIBTORRENT_PREFIX/lib" ldd "$BIN")"
+          if printf '%s\n' "$LIBS" | grep -q 'not found'; then
+            echo "ERROR: unresolved shared library dependencies"; printf '%s\n' "$LIBS"; exit 1
+          fi
+          while IFS= read -r lib; do
+            [ -n "$lib" ] || continue
+            case "$lib" in
+              /lib/*|/lib64/*|/usr/lib/*|/usr/lib64/*) continue ;;
+            esac
+            cp -L "$lib" "$OUT/$(basename "$lib")"
+          done < <(printf '%s\n' "$LIBS" | awk '/=>/ { print $3 } !/=>/ && /^\// { print $1 }')
+          ls "$OUT"/libtorrent-rasterbar.so* >/dev/null 2>&1 || { echo "ERROR: libtorrent-rasterbar.so was not bundled"; ls -la "$OUT"; exit 1; }
 
           echo "$VERSION" > "$OUT/VERSION"
+          cp LICENSE "$OUT/LICENSE"
           cat > "$OUT/README.txt" <<EOF
           nodestone ${VERSION} (Linux x86_64, glibc >= 2.35)
 
-          Self-contained: the binary links the bundled NodeStone SDK shared libraries
-          that ship in this same directory. They are located automatically via the
-          executable's \$ORIGIN rpath — no installation or LD_LIBRARY_PATH needed.
+          Built from the NodeStoneSDK Rust core source at the pin in
+          .github/native-tag and the pinned libtorrent fork (shared library).
+          Only the non-system runtime library closure is bundled beside the
+          binary; glibc and other system libraries are not.
 
           Run:
             ./nodestone --help
             ./nodestone version
-            ./nodestone manifest
 
           Requirements:
             * x86_64 Linux
             * glibc >= 2.35 (built on Ubuntu 22.04). glibc itself is NOT bundled.
 
-          If you relocate only the binary, keep every *.so* file beside it, or point
-          LD_LIBRARY_PATH at the directory holding them. A ca-bundle.crt, when
-          present, is used in addition to the system trust store.
+          The bundled libtorrent shared library must stay beside nodestone; it is
+          located via the executable's \$ORIGIN rpath. If you move only the binary,
+          keep the *.so* files beside it or point LD_LIBRARY_PATH at them.
 
           Commands: version, manifest, list, download, seed, status, daemon
           Docs: https://github.com/NodeStoneDev/NodeStoneClient
@@ -300,87 +247,157 @@ jobs:
       - name: Runtime smoke (extracted tarball, no LD_LIBRARY_PATH)
         run: |
           set -euo pipefail
-          VERSION="${GITHUB_REF_NAME#v}"
-          TMP="$RUNNER_TEMP/xtract"
-          mkdir -p "$TMP"
-          tar -xzf "dist/nodestone-${VERSION}-linux-x64.tar.gz" -C "$TMP"
-          DIR="$TMP/nodestone-${VERSION}-linux-x64"
+          TMP="$RUNNER_TEMP/xtract-linux-x64"
+          rm -rf "$TMP"; mkdir -p "$TMP"
+          tar -xzf "dist/nodestone-${RELEASE_VERSION}-linux-x64.tar.gz" -C "$TMP"
+          DIR="$TMP/nodestone-${RELEASE_VERSION}-linux-x64"
           echo "=== extracted ==="; ls -la "$DIR"
+          echo "=== ldd inside extracted tarball ==="
+          ldd "$DIR/nodestone"
+          if ldd "$DIR/nodestone" | grep -q 'not found'; then
+            echo "ERROR: missing runtime library inside extracted archive"; exit 1
+          fi
           echo "=== run purely off the shipped \$ORIGIN rpath ==="
-          ( unset LD_LIBRARY_PATH; export NODESTONE_DATA_DIR="$RUNNER_TEMP/nodestone-data"; cd "$DIR" && ./nodestone version && ./nodestone manifest )
+          ( unset LD_LIBRARY_PATH; export NODESTONE_DATA_DIR="$TMP/data"; cd "$DIR" && ./nodestone version )
 
       - name: Publish release
+        if: github.repository == 'NodeStoneDev/NodeStoneClient' && steps.release.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           cd dist
-          # Race-safe: either platform job may create the release first.
-          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "$GITHUB_REF_NAME" \
-              --title "nodestone $GITHUB_REF_NAME" \
-              --repo "$GITHUB_REPOSITORY" \
-              --generate-notes \
-              --verify-tag || true
+          # Race-safe: any platform job may create the release first. 0.5.0-pre.*
+          # is a pre-release line; drop --prerelease when 0.5.0 stable ships.
+          if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            create_args=(--title "nodestone $RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --generate-notes --prerelease)
+            if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+              create_args+=(--verify-tag)
+            else
+              create_args+=(--target "$GITHUB_SHA")
+            fi
+            gh release create "$RELEASE_TAG" "${create_args[@]}" || true
           fi
-          gh release upload "$GITHUB_REF_NAME" \
-            nodestone-*-linux-x64.tar.gz \
-            nodestone-*-linux-x64.tar.gz.sha256 \
+          gh release upload "$RELEASE_TAG" \
+            "nodestone-${RELEASE_VERSION}-linux-x64.tar.gz" \
+            "nodestone-${RELEASE_VERSION}-linux-x64.tar.gz.sha256" \
             --clobber --repo "$GITHUB_REPOSITORY"
 
   linux-arm64:
     name: package (linux aarch64)
-    # Native arm64 runner pinned to 22.04 to keep the glibc floor at 2.35,
-    # matching the SDK bundle (the arm64 counterpart of ubuntu-22.04).
+    # Native arm64 runner pinned to 22.04 to keep the glibc floor at 2.35.
     runs-on: ubuntu-22.04-arm
     defaults:
       run:
-        shell: bash
+        working-directory: client
     env:
       RUST_TARGET: aarch64-unknown-linux-gnu
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout client
+        uses: actions/checkout@v4
+        with:
+          path: client
+
+      - name: Resolve release tag
+        id: release
+        env:
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            TAG="$GITHUB_REF_NAME"
+          else
+            TAG="${INPUT_RELEASE_TAG:-}"
+          fi
+          if [ -z "$TAG" ]; then
+            echo "RELEASE_TAG=" >> "$GITHUB_ENV"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+            [ -n "$VERSION" ] || { echo "ERROR: cannot read workspace version from Cargo.toml"; exit 1; }
+            echo "RELEASE_VERSION=$VERSION" >> "$GITHUB_ENV"
+            echo "workflow_dispatch without release_tag: build and smoke-test only, no publish (version $VERSION)"
+            exit 0
+          fi
+          case "$TAG" in
+            v*) ;;
+            *) echo "ERROR: release tag must start with v: $TAG"; exit 1 ;;
+          esac
+          VERSION="${TAG#v}"
+          WS_VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          if [ "$VERSION" != "$WS_VERSION" ]; then
+            echo "ERROR: tag $TAG implies version $VERSION but Cargo.toml is $WS_VERSION"
+            exit 1
+          fi
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+          echo "RELEASE_VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "release tag: $TAG (version $VERSION)"
+
+      - name: Resolve SDK ref
+        id: sdk
+        env:
+          INPUT_SDK_REF: ${{ inputs.sdk_ref }}
+        run: |
+          set -euo pipefail
+          pin="$(tr -d '[:space:]' < .github/native-tag)"
+          [ -n "$pin" ] || { echo "ERROR: .github/native-tag is empty"; exit 1; }
+          if [ -n "${INPUT_SDK_REF:-}" ]; then
+            ref="$INPUT_SDK_REF"
+            echo "using workflow_dispatch sdk_ref override: $ref"
+          else
+            ref="$pin"
+            echo "using .github/native-tag pin: $ref"
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout NodeStoneSDK (Rust core source)
+        uses: actions/checkout@v4
+        with:
+          repository: NodeStoneDev/NodeStoneSDK
+          ref: ${{ steps.sdk.outputs.ref }}
+          path: NodeStoneSDK
 
       - name: Install Rust (stable)
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-unknown-linux-gnu
 
-      - name: Fetch prebuilt native bundle
+      - name: Install libtorrent build dependencies
         run: |
           set -euo pipefail
-          tag="$(cat .github/native-tag)"
-          base="https://github.com/NodeStoneDev/NodeStoneSDK/releases/download/$tag"
-          curl -fsSL -o native.tar.gz "$base/nodestone-native-linux-arm64.tar.gz"
-          curl -fsSL -o native.tar.gz.sha256 "$base/nodestone-native-linux-arm64.tar.gz.sha256"
-          expected="$(awk '{print $1}' native.tar.gz.sha256)"
-          actual="$(sha256sum native.tar.gz | awk '{print $1}')"
-          if [ "$actual" != "$expected" ]; then
-            echo "ERROR: native bundle sha256 mismatch: expected $expected, got $actual"
-            exit 1
-          fi
-          echo "native bundle $tag sha256 $actual"
-          mkdir -p sdk-src
-          tar -xzf native.tar.gz -C sdk-src
-          inner=""
-          for d in sdk-src/*/; do inner="${d%/}"; break; done
-          [ -n "$inner" ] || { echo "ERROR: native bundle has no top-level directory"; exit 1; }
-          mv "$inner" sdk
-          echo "--- sdk/lib ---"; ls -la sdk/lib
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build git pkg-config \
+            libboost-dev libssl-dev libsqlite3-dev zlib1g-dev
 
-      - name: Configure native env
+      - name: Build pinned libtorrent (shared)
         run: |
-          echo "NODESTONE_SDK_DIR=$GITHUB_WORKSPACE/sdk" >> "$GITHUB_ENV"
-          # Optional override only: the SDK verifies TLS against the system trust
-          # store, so a bundle that is not shipped must not fail the build.
-          if [ -f "$GITHUB_WORKSPACE/sdk/lib/ca-bundle.crt" ]; then
-            echo "NODESTONE_CA_BUNDLE=$GITHUB_WORKSPACE/sdk/lib/ca-bundle.crt" >> "$GITHUB_ENV"
-          fi
+          set -euo pipefail
+          LT_SRC="$RUNNER_TEMP/libtorrent-ns"
+          LT_BUILD="$RUNNER_TEMP/libtorrent-build"
+          LT_PREFIX="$RUNNER_TEMP/lt-install"
+          bash ../NodeStoneSDK/scripts/fetch-libtorrent.sh "$LT_SRC"
+          cmake -S "$LT_SRC" -B "$LT_BUILD" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$LT_PREFIX" \
+            -DCMAKE_INSTALL_LIBDIR=lib \
+            -DBUILD_SHARED_LIBS=ON \
+            -Dwebtorrent=OFF \
+            -Dbuild_tests=OFF \
+            -Dbuild_examples=OFF \
+            -Dbuild_tools=OFF \
+            -Dpython-bindings=OFF
+          cmake --build "$LT_BUILD"
+          cmake --install "$LT_BUILD"
+          {
+            echo "NODESTONE_LIBTORRENT_PREFIX=$LT_PREFIX"
+            echo "RUSTFLAGS=-L native=$LT_PREFIX/lib -C link-arg=-Wl,-rpath,\$ORIGIN -C link-arg=-Wl,--disable-new-dtags"
+          } >> "$GITHUB_ENV"
 
       - name: Build release binary
         run: cargo build --workspace --release --target "$RUST_TARGET"
 
-      - name: Verify \$ORIGIN rpath is baked in
+      - name: Verify DT_RPATH is baked in with $ORIGIN
         run: |
           set -euo pipefail
           BIN="target/$RUST_TARGET/release/nodestone"
@@ -388,86 +405,54 @@ jobs:
           readelf -d "$BIN" | grep -Ei 'rpath|runpath' || { echo "ERROR: no rpath on $BIN"; exit 1; }
           # We force the classic DT_RPATH (transitive) rather than DT_RUNPATH.
           readelf -d "$BIN" | grep -q 'RPATH' || { echo "ERROR: expected DT_RPATH (transitive), found only RUNPATH"; exit 1; }
+          readelf -d "$BIN" | grep -Fq 'Library rpath: [$ORIGIN]' || { echo "ERROR: rpath is not exactly \$ORIGIN"; exit 1; }
 
       - name: Assemble distributable
         run: |
           set -euo pipefail
-          VERSION="${GITHUB_REF_NAME#v}"
+          VERSION="$RELEASE_VERSION"
           OUT="dist/nodestone-${VERSION}-linux-arm64"
           mkdir -p "$OUT"
-          cp "target/$RUST_TARGET/release/nodestone" "$OUT/"
-          # Full runtime .so closure, shipped next to the binary. -a keeps the
-          # bundle's own symlinks; the python pass below fills in the SONAME
-          # symlinks the bundle does not ship.
-          cp -a sdk/lib/*.so* "$OUT/"
-          # Optional since SDK 0.2.0 (system trust store is the default).
-          cp sdk/lib/ca-bundle.crt "$OUT/" 2>/dev/null || true
-          cp sdk/include/nodestone/*.h "$OUT/" 2>/dev/null || true
-
-          # Create a SONAME symlink for every ELF .so whose DT_SONAME differs from
-          # its filename (e.g. libfoo.so.4 -> libfoo.so.4.7.0). Without these the
-          # loader cannot satisfy DT_NEEDED by name at extraction time.
-          python3 - "$OUT" <<'PY'
-          import os, struct, sys
-
-          def elf_soname(path):
-              with open(path, "rb") as f:
-                  data = f.read()
-              if data[:4] != b"\x7fELF" or data[4] != 2:
-                  return None
-              endian = "<" if data[5] == 1 else ">"
-              e = struct.unpack_from(endian + "16sHHIQQQIHHHHHH", data, 0)
-              shoff, shentsize, shnum = e[6], e[11], e[12]
-              shs = [struct.unpack_from(endian + "IIQQQQIIQQ", data, shoff + i * shentsize) for i in range(shnum)]
-              for sh in shs:
-                  if sh[1] == 6:  # SHT_DYNAMIC
-                      strtab = shs[sh[6]]
-                      str_off = strtab[4]
-                      off, size = sh[4], sh[5]
-                      for j in range(size // 16):
-                          tag, val = struct.unpack_from(endian + "QQ", data, off + j * 16)
-                          if tag == 0:
-                              break
-                          if tag == 14:  # DT_SONAME
-                              end = data.find(b"\x00", str_off + val)
-                              return data[str_off + val:end].decode()
-              return None
-
-          stage = sys.argv[1]
-          for name in sorted(os.listdir(stage)):
-              if ".so" not in name:
-                  continue
-              p = os.path.join(stage, name)
-              if os.path.islink(p) or not os.path.isfile(p):
-                  continue
-              so = elf_soname(p)
-              if so and so != name:
-                  link = os.path.join(stage, so)
-                  if not os.path.exists(link):
-                      os.symlink(name, link)
-                      print(f"soname link {so} -> {name}")
-          PY
+          BIN="target/$RUST_TARGET/release/nodestone"
+          cp "$BIN" "$OUT/nodestone"
+          # Copy the non-system runtime closure (libtorrent-rasterbar and
+          # anything else outside /lib, /lib64, /usr/lib, /usr/lib64). glibc and
+          # other system libraries are deliberately NOT bundled: the glibc floor
+          # is the Ubuntu 22.04 baseline.
+          LIBS="$(LD_LIBRARY_PATH="$NODESTONE_LIBTORRENT_PREFIX/lib" ldd "$BIN")"
+          if printf '%s\n' "$LIBS" | grep -q 'not found'; then
+            echo "ERROR: unresolved shared library dependencies"; printf '%s\n' "$LIBS"; exit 1
+          fi
+          while IFS= read -r lib; do
+            [ -n "$lib" ] || continue
+            case "$lib" in
+              /lib/*|/lib64/*|/usr/lib/*|/usr/lib64/*) continue ;;
+            esac
+            cp -L "$lib" "$OUT/$(basename "$lib")"
+          done < <(printf '%s\n' "$LIBS" | awk '/=>/ { print $3 } !/=>/ && /^\// { print $1 }')
+          ls "$OUT"/libtorrent-rasterbar.so* >/dev/null 2>&1 || { echo "ERROR: libtorrent-rasterbar.so was not bundled"; ls -la "$OUT"; exit 1; }
 
           echo "$VERSION" > "$OUT/VERSION"
+          cp LICENSE "$OUT/LICENSE"
           cat > "$OUT/README.txt" <<EOF
           nodestone ${VERSION} (Linux aarch64, glibc >= 2.35)
 
-          Self-contained: the binary links the bundled NodeStone SDK shared libraries
-          that ship in this same directory. They are located automatically via the
-          executable's \$ORIGIN rpath — no installation or LD_LIBRARY_PATH needed.
+          Built from the NodeStoneSDK Rust core source at the pin in
+          .github/native-tag and the pinned libtorrent fork (shared library).
+          Only the non-system runtime library closure is bundled beside the
+          binary; glibc and other system libraries are not.
 
           Run:
             ./nodestone --help
             ./nodestone version
-            ./nodestone manifest
 
           Requirements:
             * aarch64 Linux
             * glibc >= 2.35 (built on Ubuntu 22.04 arm64). glibc itself is NOT bundled.
 
-          If you relocate only the binary, keep every *.so* file beside it, or point
-          LD_LIBRARY_PATH at the directory holding them. A ca-bundle.crt, when
-          present, is used in addition to the system trust store.
+          The bundled libtorrent shared library must stay beside nodestone; it is
+          located via the executable's \$ORIGIN rpath. If you move only the binary,
+          keep the *.so* files beside it or point LD_LIBRARY_PATH at them.
 
           Commands: version, manifest, list, download, seed, status, daemon
           Docs: https://github.com/NodeStoneDev/NodeStoneClient
@@ -483,300 +468,606 @@ jobs:
       - name: Runtime smoke (extracted tarball, no LD_LIBRARY_PATH)
         run: |
           set -euo pipefail
-          VERSION="${GITHUB_REF_NAME#v}"
-          TMP="$RUNNER_TEMP/xtract-arm64"
-          mkdir -p "$TMP"
-          tar -xzf "dist/nodestone-${VERSION}-linux-arm64.tar.gz" -C "$TMP"
-          DIR="$TMP/nodestone-${VERSION}-linux-arm64"
+          TMP="$RUNNER_TEMP/xtract-linux-arm64"
+          rm -rf "$TMP"; mkdir -p "$TMP"
+          tar -xzf "dist/nodestone-${RELEASE_VERSION}-linux-arm64.tar.gz" -C "$TMP"
+          DIR="$TMP/nodestone-${RELEASE_VERSION}-linux-arm64"
           echo "=== extracted ==="; ls -la "$DIR"
+          echo "=== ldd inside extracted tarball ==="
+          ldd "$DIR/nodestone"
+          if ldd "$DIR/nodestone" | grep -q 'not found'; then
+            echo "ERROR: missing runtime library inside extracted archive"; exit 1
+          fi
           echo "=== run purely off the shipped \$ORIGIN rpath ==="
-          ( unset LD_LIBRARY_PATH; export NODESTONE_DATA_DIR="$RUNNER_TEMP/nodestone-data"; cd "$DIR" && ./nodestone version && ./nodestone manifest )
+          ( unset LD_LIBRARY_PATH; export NODESTONE_DATA_DIR="$TMP/data"; cd "$DIR" && ./nodestone version )
 
       - name: Publish release
+        if: github.repository == 'NodeStoneDev/NodeStoneClient' && steps.release.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           cd dist
-          # Race-safe: any platform job may create the release first.
-          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "$GITHUB_REF_NAME" \
-              --title "nodestone $GITHUB_REF_NAME" \
-              --repo "$GITHUB_REPOSITORY" \
-              --generate-notes \
-              --verify-tag || true
+          # Race-safe: any platform job may create the release first. 0.5.0-pre.*
+          # is a pre-release line; drop --prerelease when 0.5.0 stable ships.
+          if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            create_args=(--title "nodestone $RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --generate-notes --prerelease)
+            if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+              create_args+=(--verify-tag)
+            else
+              create_args+=(--target "$GITHUB_SHA")
+            fi
+            gh release create "$RELEASE_TAG" "${create_args[@]}" || true
           fi
-          gh release upload "$GITHUB_REF_NAME" \
-            nodestone-*-linux-arm64.tar.gz \
-            nodestone-*-linux-arm64.tar.gz.sha256 \
+          gh release upload "$RELEASE_TAG" \
+            "nodestone-${RELEASE_VERSION}-linux-arm64.tar.gz" \
+            "nodestone-${RELEASE_VERSION}-linux-arm64.tar.gz.sha256" \
             --clobber --repo "$GITHUB_REPOSITORY"
 
-  macos-x64:
-    name: build binary (macos x86_64)
-    runs-on: macos-15-intel
+  windows-x64:
+    name: package (windows x86_64)
+    runs-on: windows-latest
     defaults:
       run:
-        shell: bash
-    env:
-      RUST_TARGET: x86_64-apple-darwin
+        shell: msys2 {0}
+        working-directory: client
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout client
+        uses: actions/checkout@v4
+        with:
+          path: client
 
-      - name: Install Rust (stable)
+      - name: Resolve release tag
+        id: release
+        shell: bash
+        env:
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            TAG="$GITHUB_REF_NAME"
+          else
+            TAG="${INPUT_RELEASE_TAG:-}"
+          fi
+          if [ -z "$TAG" ]; then
+            echo "RELEASE_TAG=" >> "$GITHUB_ENV"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+            [ -n "$VERSION" ] || { echo "ERROR: cannot read workspace version from Cargo.toml"; exit 1; }
+            echo "RELEASE_VERSION=$VERSION" >> "$GITHUB_ENV"
+            echo "workflow_dispatch without release_tag: build and smoke-test only, no publish (version $VERSION)"
+            exit 0
+          fi
+          case "$TAG" in
+            v*) ;;
+            *) echo "ERROR: release tag must start with v: $TAG"; exit 1 ;;
+          esac
+          VERSION="${TAG#v}"
+          WS_VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          if [ "$VERSION" != "$WS_VERSION" ]; then
+            echo "ERROR: tag $TAG implies version $VERSION but Cargo.toml is $WS_VERSION"
+            exit 1
+          fi
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+          echo "RELEASE_VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "release tag: $TAG (version $VERSION)"
+
+      - name: Resolve SDK ref
+        id: sdk
+        shell: bash
+        env:
+          INPUT_SDK_REF: ${{ inputs.sdk_ref }}
+        run: |
+          set -euo pipefail
+          pin="$(tr -d '[:space:]' < .github/native-tag)"
+          [ -n "$pin" ] || { echo "ERROR: .github/native-tag is empty"; exit 1; }
+          if [ -n "${INPUT_SDK_REF:-}" ]; then
+            ref="$INPUT_SDK_REF"
+            echo "using workflow_dispatch sdk_ref override: $ref"
+          else
+            ref="$pin"
+            echo "using .github/native-tag pin: $ref"
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout NodeStoneSDK (Rust core source)
+        uses: actions/checkout@v4
+        with:
+          repository: NodeStoneDev/NodeStoneSDK
+          ref: ${{ steps.sdk.outputs.ref }}
+          path: NodeStoneSDK
+
+      - name: Install Rust (stable, gnu)
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-apple-darwin
+          toolchain: stable-x86_64-pc-windows-gnu
 
-      - name: Fetch prebuilt native bundle
+      # UCRT64 toolchain mirroring the SDK's Windows CI (python is required by
+      # libtorrent's build scripts).
+      - name: Install MSYS2 toolchain
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git
+            python
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-sqlite3
+            mingw-w64-ucrt-x86_64-zlib
+            mingw-w64-ucrt-x86_64-boost
+
+      - name: Build pinned libtorrent (shared)
         run: |
           set -euo pipefail
-          tag="$(cat .github/native-tag)"
-          base="https://github.com/NodeStoneDev/NodeStoneSDK/releases/download/$tag"
-          curl -fsSL -o native.tar.gz "$base/nodestone-native-macos-universal2.tar.gz"
-          curl -fsSL -o native.tar.gz.sha256 "$base/nodestone-native-macos-universal2.tar.gz.sha256"
-          expected="$(awk '{print $1}' native.tar.gz.sha256)"
-          actual="$(shasum -a 256 native.tar.gz | awk '{print $1}')"
-          if [ "$actual" != "$expected" ]; then
-            echo "ERROR: native bundle sha256 mismatch: expected $expected, got $actual"
-            exit 1
-          fi
-          echo "native bundle $tag sha256 $actual"
-          mkdir -p sdk-src
-          tar -xzf native.tar.gz -C sdk-src
-          inner=""
-          for d in sdk-src/*/; do inner="${d%/}"; break; done
-          [ -n "$inner" ] || { echo "ERROR: native bundle has no top-level directory"; exit 1; }
-          mv "$inner" sdk
-          echo "--- sdk/lib ---"; ls -la sdk/lib
-
-      - name: Configure native env
-        run: |
-          echo "NODESTONE_SDK_DIR=$GITHUB_WORKSPACE/sdk" >> "$GITHUB_ENV"
+          LT_SRC="$RUNNER_TEMP/libtorrent-ns"
+          LT_BUILD="$RUNNER_TEMP/libtorrent-build"
+          LT_PREFIX_WIN="$(cygpath -m "$RUNNER_TEMP")/lt-install"
+          bash ../NodeStoneSDK/scripts/fetch-libtorrent.sh "$LT_SRC"
+          cmake -S "$(cygpath -m "$LT_SRC")" -B "$(cygpath -m "$LT_BUILD")" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$LT_PREFIX_WIN" \
+            -DCMAKE_INSTALL_LIBDIR=lib \
+            -DBUILD_SHARED_LIBS=ON \
+            -Dwebtorrent=OFF \
+            -Dbuild_tests=OFF \
+            -Dbuild_examples=OFF \
+            -Dbuild_tools=OFF \
+            -Dpython-bindings=OFF
+          cmake --build "$(cygpath -m "$LT_BUILD")"
+          cmake --install "$(cygpath -m "$LT_BUILD")"
+          {
+            echo "NODESTONE_LIBTORRENT_PREFIX=$LT_PREFIX_WIN"
+            echo "NODESTONE_BOOST_PREFIX=$(cygpath -m "$MINGW_PREFIX")"
+            echo "NODESTONE_OPENSSL_PREFIX=$(cygpath -m "$MINGW_PREFIX")"
+          } >> "$GITHUB_ENV"
 
       - name: Build release binary
-        run: cargo build --workspace --release --target "$RUST_TARGET"
-
-      - name: Check binary architecture
         run: |
           set -euo pipefail
-          BIN="target/$RUST_TARGET/release/nodestone"
-          info="$(lipo -info "$BIN")"
-          echo "$info"
-          echo "$info" | grep -qw 'x86_64' || { echo "ERROR: $BIN is not an x86_64 binary"; exit 1; }
+          export PATH="$(cygpath -u "${CARGO_HOME:-$HOME/.cargo}")/bin:$HOME/.cargo/bin:$PATH"
+          cargo build --workspace --release
 
-      - name: Upload binary artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: nodestone-macos-x64
-          path: target/x86_64-apple-darwin/release/nodestone
-          if-no-files-found: error
-
-  macos-arm64:
-    name: build binary (macos arm64)
-    runs-on: macos-15
-    defaults:
-      run:
-        shell: bash
-    env:
-      RUST_TARGET: aarch64-apple-darwin
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust (stable)
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin
-
-      - name: Fetch prebuilt native bundle
+      - name: Assemble distributable
         run: |
           set -euo pipefail
-          tag="$(cat .github/native-tag)"
-          base="https://github.com/NodeStoneDev/NodeStoneSDK/releases/download/$tag"
-          curl -fsSL -o native.tar.gz "$base/nodestone-native-macos-universal2.tar.gz"
-          curl -fsSL -o native.tar.gz.sha256 "$base/nodestone-native-macos-universal2.tar.gz.sha256"
-          expected="$(awk '{print $1}' native.tar.gz.sha256)"
-          actual="$(shasum -a 256 native.tar.gz | awk '{print $1}')"
-          if [ "$actual" != "$expected" ]; then
-            echo "ERROR: native bundle sha256 mismatch: expected $expected, got $actual"
-            exit 1
-          fi
-          echo "native bundle $tag sha256 $actual"
-          mkdir -p sdk-src
-          tar -xzf native.tar.gz -C sdk-src
-          inner=""
-          for d in sdk-src/*/; do inner="${d%/}"; break; done
-          [ -n "$inner" ] || { echo "ERROR: native bundle has no top-level directory"; exit 1; }
-          mv "$inner" sdk
-          echo "--- sdk/lib ---"; ls -la sdk/lib
-
-      - name: Configure native env
-        run: |
-          echo "NODESTONE_SDK_DIR=$GITHUB_WORKSPACE/sdk" >> "$GITHUB_ENV"
-
-      - name: Build release binary
-        run: cargo build --workspace --release --target "$RUST_TARGET"
-
-      - name: Check binary architecture
-        run: |
-          set -euo pipefail
-          BIN="target/$RUST_TARGET/release/nodestone"
-          info="$(lipo -info "$BIN")"
-          echo "$info"
-          echo "$info" | grep -qw 'arm64' || { echo "ERROR: $BIN is not an arm64 binary"; exit 1; }
-
-      - name: Upload binary artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: nodestone-macos-arm64
-          path: target/aarch64-apple-darwin/release/nodestone
-          if-no-files-found: error
-
-  macos-bundle:
-    name: package (macos universal2)
-    needs: [macos-x64, macos-arm64]
-    runs-on: macos-15
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Download x86_64 binary
-        uses: actions/download-artifact@v4
-        with:
-          name: nodestone-macos-x64
-          path: artifacts/macos-x64
-
-      - name: Download arm64 binary
-        uses: actions/download-artifact@v4
-        with:
-          name: nodestone-macos-arm64
-          path: artifacts/macos-arm64
-
-      - name: Fetch prebuilt native bundle
-        run: |
-          set -euo pipefail
-          tag="$(cat .github/native-tag)"
-          base="https://github.com/NodeStoneDev/NodeStoneSDK/releases/download/$tag"
-          curl -fsSL -o native.tar.gz "$base/nodestone-native-macos-universal2.tar.gz"
-          curl -fsSL -o native.tar.gz.sha256 "$base/nodestone-native-macos-universal2.tar.gz.sha256"
-          expected="$(awk '{print $1}' native.tar.gz.sha256)"
-          actual="$(shasum -a 256 native.tar.gz | awk '{print $1}')"
-          if [ "$actual" != "$expected" ]; then
-            echo "ERROR: native bundle sha256 mismatch: expected $expected, got $actual"
-            exit 1
-          fi
-          echo "native bundle $tag sha256 $actual"
-          mkdir -p sdk-src
-          tar -xzf native.tar.gz -C sdk-src
-          inner=""
-          for d in sdk-src/*/; do inner="${d%/}"; break; done
-          [ -n "$inner" ] || { echo "ERROR: native bundle has no top-level directory"; exit 1; }
-          mv "$inner" sdk
-          echo "--- sdk/lib ---"; ls -la sdk/lib
-
-      - name: Assemble universal distributable
-        run: |
-          set -euo pipefail
-          VERSION="${GITHUB_REF_NAME#v}"
-          OUT="dist/nodestone-${VERSION}-macos-universal2"
+          VERSION="$RELEASE_VERSION"
+          OUT="dist/nodestone-${VERSION}-windows-x64"
           mkdir -p "$OUT"
-          lipo -create \
-            artifacts/macos-x64/nodestone \
-            artifacts/macos-arm64/nodestone \
-            -output "$OUT/nodestone"
-          chmod +x "$OUT/nodestone"
-          echo "=== lipo -info ==="
-          info="$(lipo -info "$OUT/nodestone")"
-          echo "$info"
-          echo "$info" | grep -qw 'x86_64' || { echo "ERROR: universal binary lacks x86_64"; exit 1; }
-          echo "$info" | grep -qw 'arm64' || { echo "ERROR: universal binary lacks arm64"; exit 1; }
-          # Full runtime dylib closure, shipped next to the binary. -a keeps the
-          # bundle's own symlinks / versioned names.
-          cp -a sdk/lib/*.dylib* "$OUT/"
-          test -e "$OUT/libnodestone.dylib" || { echo "ERROR: libnodestone.dylib missing from SDK bundle"; exit 1; }
-          # Optional since SDK 0.2.0 (system trust store is the default).
-          cp sdk/lib/ca-bundle.crt "$OUT/" 2>/dev/null || true
-          cp sdk/include/nodestone/*.h "$OUT/" 2>/dev/null || true
+          BIN="target/release/nodestone.exe"
+          cp "$BIN" "$OUT/nodestone.exe"
+          # Copy the non-system DLL closure (MinGW runtime, OpenSSL, libtorrent
+          # and friends). Windows system DLLs are not bundled.
+          LT_BIN="$(cygpath -u "$NODESTONE_LIBTORRENT_PREFIX")/bin"
+          DLLS="$(PATH="$OUT:/ucrt64/bin:$LT_BIN:target/release:$PATH" ldd "$BIN")"
+          if printf '%s\n' "$DLLS" | grep '=>' | grep -v 'api-ms-win' | grep -q 'not found'; then
+            echo "ERROR: unresolved DLL dependencies"; printf '%s\n' "$DLLS"; exit 1
+          fi
+          while IFS= read -r dll; do
+            [ -n "$dll" ] || continue
+            case "$dll" in
+              /*) ;;
+              *) continue ;;
+            esac
+            normalized="$(printf '%s' "$dll" | tr '[:upper:]' '[:lower:]' | tr '\\' '/')"
+            case "$normalized" in
+              */windows/*|*/winsxs/*|*/system32/*|*/syswow64/*) continue ;;
+            esac
+            [ -f "$dll" ] || continue
+            cp -L "$dll" "$OUT/$(basename "$dll")"
+          done < <(printf '%s\n' "$DLLS" | awk '/=>/ { print $3 } !/=>/ && /^\// { print $1 }')
+          ls "$OUT"/libtorrent-rasterbar*.dll >/dev/null 2>&1 || { echo "ERROR: libtorrent DLL was not bundled"; ls -la "$OUT"; exit 1; }
 
           echo "$VERSION" > "$OUT/VERSION"
+          cp LICENSE "$OUT/LICENSE"
           cat > "$OUT/README.txt" <<EOF
-          nodestone ${VERSION} (macOS universal2: x86_64 + arm64)
+          nodestone ${VERSION} (Windows x86_64)
 
-          Self-contained: the binary links the bundled NodeStone SDK shared library
-          that ships in this same directory. It is located automatically via the
-          executable's @executable_path rpath — no installation or DYLD_LIBRARY_PATH
-          needed.
+          Built from the NodeStoneSDK Rust core source at the pin in
+          .github/native-tag and the pinned libtorrent fork (shared library).
+          The DLLs in this folder are the non-system runtime closure and must
+          stay next to nodestone.exe.
 
           Run:
-            ./nodestone --help
-            ./nodestone version
-            ./nodestone manifest
-
-          Requirements:
-            * macOS 11.0 or later
-            * Apple Silicon (arm64) or Intel (x86_64)
-
-          This build is unsigned and not notarized. On first run macOS Gatekeeper may
-          quarantine the extracted files; clear the attribute once:
-            xattr -dr com.apple.quarantine nodestone-${VERSION}-macos-universal2
-          or, for an individual file:
-            xattr -dr com.apple.quarantine ./nodestone
-
-          If you relocate only the binary, keep every *.dylib* file beside it, or
-          point DYLD_LIBRARY_PATH at the directory holding them. A ca-bundle.crt,
-          when present, is used in addition to the system trust store.
+            nodestone.exe --help
+            nodestone.exe version
 
           Commands: version, manifest, list, download, seed, status, daemon
           Docs: https://github.com/NodeStoneDev/NodeStoneClient
           EOF
 
-          # Tar the parent so the archive carries a nodestone-<ver>-macos-universal2/ top dir.
-          tar -C dist -czf "dist/nodestone-${VERSION}-macos-universal2.tar.gz" "nodestone-${VERSION}-macos-universal2"
-          ( cd dist && shasum -a 256 "nodestone-${VERSION}-macos-universal2.tar.gz" > "nodestone-${VERSION}-macos-universal2.tar.gz.sha256" )
-          echo "=== archive ==="
-          ls -l "dist/nodestone-${VERSION}-macos-universal2.tar.gz"
-          cat "dist/nodestone-${VERSION}-macos-universal2.tar.gz.sha256"
+          # Zip + hash with Python: MSYS2's python is always present in the job.
+          python - "$OUT" "dist/nodestone-${VERSION}-windows-x64.zip" <<'PY'
+          import os, sys, zipfile, hashlib
+          src, out = sys.argv[1], sys.argv[2]
+          base = os.path.basename(src)
+          with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+              for dp, _, fs in os.walk(src):
+                  for f in sorted(fs):
+                      p = os.path.join(dp, f)
+                      z.write(p, os.path.join(base, os.path.relpath(p, src)))
+          h = hashlib.sha256(open(out, "rb").read()).hexdigest()
+          with open(out + ".sha256", "w") as fh:
+              fh.write(f"{h}  {os.path.basename(out)}\n")
+          print(f"{h}  {os.path.basename(out)}")
+          PY
 
-      - name: Verify macOS linkage and @executable_path rpath
+      - name: Runtime smoke (extracted zip, no PATH additions)
         run: |
           set -euo pipefail
-          VERSION="${GITHUB_REF_NAME#v}"
-          BIN="dist/nodestone-${VERSION}-macos-universal2/nodestone"
-          echo "=== otool -L ==="
-          otool -L "$BIN"
-          otool -L "$BIN" | grep -q 'libnodestone' || { echo "ERROR: $BIN does not link libnodestone"; exit 1; }
-          echo "=== LC_RPATH ==="
-          ( otool -l "$BIN" | grep -A2 LC_RPATH ) || true
-          otool -l "$BIN" | grep -q '@executable_path' || { echo "ERROR: no @executable_path rpath on $BIN"; exit 1; }
+          TMP="$(cygpath -u "$RUNNER_TEMP")/xtract-win"
+          rm -rf "$TMP"; mkdir -p "$TMP"
+          python - "$TMP" "dist/nodestone-${RELEASE_VERSION}-windows-x64.zip" <<'PY'
+          import sys, zipfile
+          zipfile.ZipFile(sys.argv[2]).extractall(sys.argv[1])
+          PY
+          DIR="$TMP/nodestone-${RELEASE_VERSION}-windows-x64"
+          echo "=== extracted ==="; ls -la "$DIR"
+          echo "=== run WITHOUT LT/UCrt64 on PATH (bundled DLLs beside exe only) ==="
+          ( unset LD_LIBRARY_PATH; export NODESTONE_DATA_DIR="$TMP/data"; cd "$DIR" && PATH=/usr/bin:/bin ./nodestone.exe version )
+
+      - name: Publish release
+        if: github.repository == 'NodeStoneDev/NodeStoneClient' && steps.release.outputs.publish == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          export PATH="/c/Program Files/GitHub CLI:$PATH"
+          cd dist
+          # Race-safe: any platform job may create the release first. 0.5.0-pre.*
+          # is a pre-release line; drop --prerelease when 0.5.0 stable ships.
+          if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            create_args=(--title "nodestone $RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --generate-notes --prerelease)
+            if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+              create_args+=(--verify-tag)
+            else
+              create_args+=(--target "$GITHUB_SHA")
+            fi
+            gh release create "$RELEASE_TAG" "${create_args[@]}" || true
+          fi
+          gh release upload "$RELEASE_TAG" \
+            "nodestone-${RELEASE_VERSION}-windows-x64.zip" \
+            "nodestone-${RELEASE_VERSION}-windows-x64.zip.sha256" \
+            --clobber --repo "$GITHUB_REPOSITORY"
+
+  macos-arm64:
+    name: package (macos arm64)
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: client
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+    steps:
+      - name: Checkout client
+        uses: actions/checkout@v4
+        with:
+          path: client
+
+      - name: Resolve release tag
+        id: release
+        env:
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            TAG="$GITHUB_REF_NAME"
+          else
+            TAG="${INPUT_RELEASE_TAG:-}"
+          fi
+          if [ -z "$TAG" ]; then
+            echo "RELEASE_TAG=" >> "$GITHUB_ENV"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+            [ -n "$VERSION" ] || { echo "ERROR: cannot read workspace version from Cargo.toml"; exit 1; }
+            echo "RELEASE_VERSION=$VERSION" >> "$GITHUB_ENV"
+            echo "workflow_dispatch without release_tag: build and smoke-test only, no publish (version $VERSION)"
+            exit 0
+          fi
+          case "$TAG" in
+            v*) ;;
+            *) echo "ERROR: release tag must start with v: $TAG"; exit 1 ;;
+          esac
+          VERSION="${TAG#v}"
+          WS_VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          if [ "$VERSION" != "$WS_VERSION" ]; then
+            echo "ERROR: tag $TAG implies version $VERSION but Cargo.toml is $WS_VERSION"
+            exit 1
+          fi
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+          echo "RELEASE_VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "release tag: $TAG (version $VERSION)"
+
+      - name: Resolve SDK ref
+        id: sdk
+        env:
+          INPUT_SDK_REF: ${{ inputs.sdk_ref }}
+        run: |
+          set -euo pipefail
+          pin="$(tr -d '[:space:]' < .github/native-tag)"
+          [ -n "$pin" ] || { echo "ERROR: .github/native-tag is empty"; exit 1; }
+          if [ -n "${INPUT_SDK_REF:-}" ]; then
+            ref="$INPUT_SDK_REF"
+            echo "using workflow_dispatch sdk_ref override: $ref"
+          else
+            ref="$pin"
+            echo "using .github/native-tag pin: $ref"
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout NodeStoneSDK (Rust core source)
+        uses: actions/checkout@v4
+        with:
+          repository: NodeStoneDev/NodeStoneSDK
+          ref: ${{ steps.sdk.outputs.ref }}
+          path: NodeStoneSDK
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install libtorrent build dependencies
+        run: |
+          set -euo pipefail
+          brew install cmake ninja boost openssl@3
+
+      - name: Build pinned libtorrent (shared)
+        run: |
+          set -euo pipefail
+          LT_SRC="$RUNNER_TEMP/libtorrent-ns"
+          LT_BUILD="$RUNNER_TEMP/libtorrent-build"
+          LT_PREFIX="$RUNNER_TEMP/lt-install"
+          bash ../NodeStoneSDK/scripts/fetch-libtorrent.sh "$LT_SRC"
+          cmake -S "$LT_SRC" -B "$LT_BUILD" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$LT_PREFIX" \
+            -DCMAKE_PREFIX_PATH="$(brew --prefix openssl@3);$(brew --prefix boost)" \
+            -DBUILD_SHARED_LIBS=ON \
+            -Dwebtorrent=OFF \
+            -Dbuild_tests=OFF \
+            -Dbuild_examples=OFF \
+            -Dbuild_tools=OFF \
+            -Dpython-bindings=OFF
+          cmake --build "$LT_BUILD"
+          cmake --install "$LT_BUILD"
+          {
+            echo "NODESTONE_LIBTORRENT_PREFIX=$LT_PREFIX"
+            echo "NODESTONE_BOOST_PREFIX=$(brew --prefix boost)"
+            echo "NODESTONE_OPENSSL_PREFIX=$(brew --prefix openssl@3)"
+            echo "RUSTFLAGS=-L native=$LT_PREFIX/lib -C link-arg=-Wl,-rpath,@executable_path"
+          } >> "$GITHUB_ENV"
+
+      - name: Build release binary
+        run: cargo build --workspace --release
+
+      - name: Verify @executable_path LC_RPATH is baked in
+        run: |
+          set -euo pipefail
+          BIN="target/release/nodestone"
+          otool -l "$BIN" | grep -Fq '@executable_path' || { echo "ERROR: no @executable_path LC_RPATH on $BIN"; otool -l "$BIN"; exit 1; }
+
+      - name: Assemble distributable
+        run: |
+          set -euo pipefail
+          VERSION="$RELEASE_VERSION"
+          OUT="dist/nodestone-${VERSION}-macos-arm64"
+          mkdir -p "$OUT"
+          cp target/release/nodestone "$OUT/nodestone"
+          # Walk the dylib closure: copy every non-system dependency beside the
+          # binary, rewrite absolute install names to @executable_path/<name>,
+          # and re-sign ad-hoc (arm64 requires a valid signature after
+          # install_name_tool).
+          python3 - "$OUT" \
+            "$NODESTONE_LIBTORRENT_PREFIX/lib" \
+            "$(brew --prefix openssl@3)/lib" \
+            "$(brew --prefix boost)/lib" <<'PY'
+          import os, shutil, subprocess, sys
+
+          out, *search_dirs = sys.argv[1:]
+          binary = os.path.join(out, "nodestone")
+          files = [binary]
+          mapped = {}  # original install name -> basename copied beside the binary
+          origins = {binary: binary}  # bundled copy -> the file it was copied from
+
+          def own_id(path):
+              res = subprocess.run(["otool", "-D", path], capture_output=True, text=True)
+              if res.returncode != 0:
+                  return None
+              ids = [line.strip() for line in res.stdout.splitlines()[1:] if line.strip()]
+              return ids[0] if ids else None
+
+          def deps_of(path):
+              res = subprocess.run(["otool", "-L", path], capture_output=True, text=True, check=True)
+              deps = [line.split()[0] for line in res.stdout.splitlines()[1:] if line.strip()]
+              self_id = own_id(path)
+              if self_id:
+                  deps = [d for d in deps if d != self_id]
+              return deps
+
+          def find_lib(name):
+              for d in search_dirs:
+                  p = os.path.join(d, name)
+                  if os.path.exists(p):
+                      return p
+              return None
+
+          def copy_in(src, base, why):
+              dst = os.path.join(out, base)
+              if not os.path.exists(dst):
+                  shutil.copyfile(src, dst)
+                  os.chmod(dst, 0o755)
+                  files.append(dst)
+                  origins[dst] = src
+                  print(f"bundle {base} <- {src} ({why})")
+              return dst
+
+          i = 0
+          while i < len(files):
+              f = files[i]
+              i += 1
+              for dep in deps_of(f):
+                  if dep.startswith(("/usr/lib/", "/System/Library/")):
+                      continue
+                  if dep.startswith("@executable_path/"):
+                      base = dep[len("@executable_path/"):]
+                      if not os.path.exists(os.path.join(out, base)):
+                          src = find_lib(base)
+                          if not src:
+                              raise SystemExit(f"ERROR: {f} references {dep} but it is not bundled")
+                          copy_in(src, base, dep)
+                      continue
+                  if dep.startswith("@rpath/"):
+                      rel_dep = dep[len("@rpath/"):]
+                      base = os.path.basename(rel_dep)
+                      dst = os.path.join(out, base)
+                      if not os.path.exists(dst):
+                          src = find_lib(rel_dep) or find_lib(base)
+                          if not src:
+                              cand = os.path.join(os.path.dirname(origins.get(f, f)), rel_dep)
+                              src = cand if os.path.exists(cand) else None
+                          if not src or not os.path.exists(src):
+                              raise SystemExit(f"ERROR: cannot locate {dep} referenced by {f}")
+                          copy_in(src, base, dep)
+                      mapped[dep] = base
+                      continue
+                  if dep.startswith("@loader_path/"):
+                      rel_dep = dep[len("@loader_path/"):]
+                      base = os.path.basename(rel_dep)
+                      if not os.path.exists(os.path.join(out, base)):
+                          src = os.path.normpath(
+                              os.path.join(os.path.dirname(origins.get(f, f)), rel_dep)
+                          )
+                          if not os.path.exists(src):
+                              src = find_lib(base)
+                          if not src or not os.path.exists(src):
+                              raise SystemExit(f"ERROR: cannot locate {dep} referenced by {f}")
+                          copy_in(src, base, dep)
+                      mapped[dep] = base
+                      continue
+                  # Absolute path (Homebrew or the libtorrent install prefix), or a bare name.
+                  base = os.path.basename(dep)
+                  if not os.path.exists(os.path.join(out, base)):
+                      src = dep if os.path.exists(dep) else find_lib(base)
+                      if not src or not os.path.exists(src):
+                          raise SystemExit(f"ERROR: cannot locate {dep} referenced by {f}")
+                      copy_in(src, base, dep)
+                  mapped[dep] = base
+
+          for f in files:
+              current = deps_of(f)
+              for dep, base in mapped.items():
+                  if dep in current:
+                      subprocess.run(
+                          ["install_name_tool", "-change", dep, "@executable_path/" + base, f],
+                          check=True,
+                      )
+              if f.endswith(".dylib"):
+                  current_id = own_id(f)
+                  want_id = "@executable_path/" + os.path.basename(f)
+                  if current_id and current_id != want_id:
+                      subprocess.run(["install_name_tool", "-id", want_id, f], check=True)
+              # install_name_tool invalidates the signature; re-sign ad-hoc.
+              subprocess.run(["codesign", "--force", "--sign", "-", f], check=True, capture_output=True)
+
+          allowed = ("/usr/lib/", "/System/Library/", "@executable_path/", "@loader_path/")
+          bad = []
+          for f in files:
+              for dep in deps_of(f):
+                  if dep.startswith(allowed):
+                      continue
+                  if dep.startswith("@rpath/"):
+                      if os.path.exists(os.path.join(out, dep[len("@rpath/"):])):
+                          continue
+                  bad.append(f"{os.path.basename(f)}: {dep}")
+          if bad:
+              raise SystemExit("ERROR: unbundled dylib dependencies remain:\n" + "\n".join(bad))
+          print(f"bundled {len(files) - 1} dylib(s)")
+          PY
+
+          echo "$VERSION" > "$OUT/VERSION"
+          cp LICENSE "$OUT/LICENSE"
+          cat > "$OUT/README.txt" <<EOF
+          nodestone ${VERSION} (macOS arm64)
+
+          Built from the NodeStoneSDK Rust core source at the pin in
+          .github/native-tag and the pinned libtorrent fork (shared library) on
+          macOS 15 (Apple Silicon). Only the non-system runtime dylib closure is
+          bundled beside the binary; system dylibs are not.
+
+          Run:
+            ./nodestone --help
+            ./nodestone version
+
+          Requirements:
+            * macOS 15 or later
+            * Apple Silicon (arm64)
+
+          The bundled dylibs must stay beside nodestone; they are located via the
+          executable's @executable_path rpath. If you move only the binary, keep
+          the *.dylib files beside it.
+
+          This build is ad-hoc signed but not notarized. On first run macOS
+          Gatekeeper may quarantine the extracted files; clear the attribute once:
+            xattr -dr com.apple.quarantine nodestone-${VERSION}-macos-arm64
+          or, for an individual file:
+            xattr -dr com.apple.quarantine ./nodestone
+
+          Commands: version, manifest, list, download, seed, status, daemon
+          Docs: https://github.com/NodeStoneDev/NodeStoneClient
+          EOF
+
+          # Tar the parent so the archive carries a nodestone-<ver>-macos-arm64/ top dir.
+          tar -C dist -czf "dist/nodestone-${VERSION}-macos-arm64.tar.gz" "nodestone-${VERSION}-macos-arm64"
+          ( cd dist && shasum -a 256 "nodestone-${VERSION}-macos-arm64.tar.gz" > "nodestone-${VERSION}-macos-arm64.tar.gz.sha256" )
+          echo "=== archive ==="
+          ls -l "dist/nodestone-${VERSION}-macos-arm64.tar.gz"
+          cat "dist/nodestone-${VERSION}-macos-arm64.tar.gz.sha256"
 
       - name: Runtime smoke (extracted tarball, no DYLD_LIBRARY_PATH)
         run: |
           set -euo pipefail
-          VERSION="${GITHUB_REF_NAME#v}"
-          TMP="$RUNNER_TEMP/xtract"
-          mkdir -p "$TMP"
-          tar -xzf "dist/nodestone-${VERSION}-macos-universal2.tar.gz" -C "$TMP"
-          DIR="$TMP/nodestone-${VERSION}-macos-universal2"
+          TMP="$RUNNER_TEMP/xtract-macos-arm64"
+          rm -rf "$TMP"; mkdir -p "$TMP"
+          tar -xzf "dist/nodestone-${RELEASE_VERSION}-macos-arm64.tar.gz" -C "$TMP"
+          DIR="$TMP/nodestone-${RELEASE_VERSION}-macos-arm64"
           echo "=== extracted ==="; ls -la "$DIR"
-          echo "=== run purely off the shipped @executable_path rpath ==="
-          ( unset DYLD_LIBRARY_PATH; export NODESTONE_DATA_DIR="$RUNNER_TEMP/nodestone-data"; cd "$DIR" && ./nodestone version && ./nodestone manifest )
+          echo "=== architecture ==="; lipo -info "$DIR/nodestone"
+          echo "=== otool -L ==="; otool -L "$DIR/nodestone"
+          echo "=== verify no unbundled dylib references ==="
+          for f in "$DIR/nodestone" "$DIR"/*.dylib; do
+            [ -f "$f" ] || continue
+            if otool -L "$f" | tail -n +2 | awk 'NF {print $1}' | grep -Ev '^(/usr/lib/|/System/Library/|@executable_path/|@loader_path/)'; then
+              echo "ERROR: unbundled dependency in $f"; exit 1
+            fi
+          done
+          echo "=== run purely off the shipped @executable_path dependencies ==="
+          ( unset DYLD_LIBRARY_PATH DYLD_FALLBACK_LIBRARY_PATH; export NODESTONE_DATA_DIR="$TMP/data"; cd "$DIR" && ./nodestone version )
 
       - name: Publish release
+        if: github.repository == 'NodeStoneDev/NodeStoneClient' && steps.release.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           cd dist
-          # Race-safe: any platform job may create the release first.
-          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "$GITHUB_REF_NAME" \
-              --title "nodestone $GITHUB_REF_NAME" \
-              --repo "$GITHUB_REPOSITORY" \
-              --generate-notes \
-              --verify-tag || true
+          # Race-safe: any platform job may create the release first. 0.5.0-pre.*
+          # is a pre-release line; drop --prerelease when 0.5.0 stable ships.
+          if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            create_args=(--title "nodestone $RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --generate-notes --prerelease)
+            if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+              create_args+=(--verify-tag)
+            else
+              create_args+=(--target "$GITHUB_SHA")
+            fi
+            gh release create "$RELEASE_TAG" "${create_args[@]}" || true
           fi
-          gh release upload "$GITHUB_REF_NAME" \
-            nodestone-*-macos-universal2.tar.gz \
-            nodestone-*-macos-universal2.tar.gz.sha256 \
+          gh release upload "$RELEASE_TAG" \
+            "nodestone-${RELEASE_VERSION}-macos-arm64.tar.gz" \
+            "nodestone-${RELEASE_VERSION}-macos-arm64.tar.gz.sha256" \
             --clobber --repo "$GITHUB_REPOSITORY"

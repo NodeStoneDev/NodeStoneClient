@@ -312,8 +312,8 @@ pub fn run() -> i32 {
             eprintln!("error: {err}");
             // Map a few well-known SDK codes to conventional exit codes.
             match err.code {
-                nodestone_core::error::codes::INVALID_ARGUMENT => 2,
-                nodestone_core::error::codes::NOT_FOUND => 4,
+                nodestone_core::ErrorCode::InvalidArgument => 2,
+                nodestone_core::ErrorCode::NotFound => 4,
                 _ => 1,
             }
         }

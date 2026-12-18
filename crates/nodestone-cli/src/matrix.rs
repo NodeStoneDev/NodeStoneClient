@@ -67,7 +67,7 @@ fn cmd_info(args: &MatrixArgs) -> Result<()> {
 }
 
 fn cmd_list(args: &MatrixArgs, list_args: &MatrixListArgs) -> Result<()> {
-    let mut client = open_client(args)?;
+    let client = open_client(args)?;
     let revision = client.refresh_manifest().map_err(sdk_error)?;
     let listings = client.list_torrents().map_err(sdk_error)?;
 
@@ -101,7 +101,7 @@ fn cmd_list(args: &MatrixArgs, list_args: &MatrixListArgs) -> Result<()> {
 }
 
 fn cmd_files(args: &MatrixArgs, files_args: &MatrixFilesArgs) -> Result<()> {
-    let mut client = open_client(args)?;
+    let client = open_client(args)?;
     client.refresh_manifest().map_err(sdk_error)?;
     let listings = client.list_torrents().map_err(sdk_error)?;
     let hash = resolve_hash(&listings, &files_args.torrent)?;
@@ -165,7 +165,7 @@ fn cmd_run(args: &MatrixArgs, run_args: &MatrixRunArgs) -> Result<()> {
     let work = &args.work_dir;
     std::fs::create_dir_all(work).map_err(|e| Error::io(work.display(), e))?;
 
-    let mut client = open_client(args)?;
+    let client = open_client(args)?;
     client.refresh_manifest().map_err(sdk_error)?;
     let listings = client.list_torrents().map_err(sdk_error)?;
     let hash = resolve_hash(&listings, &run_args.torrent)?;
@@ -389,8 +389,8 @@ fn open_client(args: &MatrixArgs) -> Result<nodestone_core::Client> {
 
 fn sdk_error(error: nodestone_core::Error) -> Error {
     Error::Sdk {
-        code: error.code,
-        message: format!("{}: {}", error.code_name, error.message),
+        code: error.code as i32,
+        message: format!("{}: {}", error.code_name(), error.message),
     }
 }
 

@@ -10,14 +10,12 @@
 //! the whole point of reusing the client crates instead of writing a downloader
 //! from scratch: the engine under test is the one that ships.
 
-use std::ffi::{c_void, CStr};
-use std::os::raw::{c_char, c_int};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use nodestone_core::{Client, Config, FileRequest, Options};
+use nodestone_core::{CancelHandle, Client, Config, FileRequest, Options};
 
 use crate::corpus::Corpus;
 use crate::diag::Diag;
@@ -95,22 +93,18 @@ pub fn run(
         ..Options::default()
     };
 
-    let mut client = Client::open(config).map_err(map_error)?;
-
-    // The SDK's own log covers manifest, torrent resolution and TLS. Install it
-    // before anything can fail so a failure here is narrated too. `Arc::into_raw`
-    // hands the sink to the callback; the matching `from_raw` after `client` is
-    // dropped reclaims the reference.
-    let sink = Arc::into_raw(Arc::clone(&diag));
-    set_sdk_log_callback(
-        client.raw().cast(),
-        Some(sdk_log_callback),
-        sink as *mut c_void,
-    );
+    let client = Client::open(config).map_err(map_error)?;
+    let sink = Arc::clone(&diag);
+    client.set_log_sink(Some(Arc::new(move |event| {
+        let scope = match event.level {
+            2 => "ns!error",
+            1 => "ns!warn",
+            _ => "ns",
+        };
+        sink.note(1, scope, event.message);
+    })));
 
     let manifest = client.refresh_manifest().map_err(map_error);
-    set_sdk_log_callback(client.raw().cast(), None, std::ptr::null_mut());
-    drop(unsafe { Arc::from_raw(sink) });
     if watchdog.is_expired() {
         return Err(Error::Timeout(timeout));
     }
@@ -152,17 +146,17 @@ pub fn run(
 
     // The SDK takes one cancel flag; mirror both the caller's cancellation
     // and our deadline into it so either one aborts the batch cleanly.
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = CancelHandle::new();
     let done = Arc::new(AtomicBool::new(false));
     let bridge = {
-        let stop = Arc::clone(&stop);
+        let stop = stop.clone();
         let done = Arc::clone(&done);
         let cancel = Arc::clone(&cancel);
         let expired = Arc::clone(&expired);
         std::thread::spawn(move || {
             while !done.load(Ordering::Relaxed) {
                 if cancel.load(Ordering::Relaxed) || expired.load(Ordering::Relaxed) {
-                    stop.store(true, Ordering::Relaxed);
+                    stop.cancel();
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(20));
@@ -170,15 +164,7 @@ pub fn run(
         })
     };
 
-    let sink = Arc::into_raw(Arc::clone(&diag));
-    set_sdk_log_callback(
-        client.raw().cast(),
-        Some(sdk_log_callback),
-        sink as *mut c_void,
-    );
-    let outcome = client.download_files(&requests, Some(&mut progress), Some(Arc::clone(&stop)));
-    set_sdk_log_callback(client.raw().cast(), None, std::ptr::null_mut());
-    drop(unsafe { Arc::from_raw(sink) });
+    let outcome = client.download_files(&requests, Some(&mut progress), Some(stop.clone()));
     done.store(true, Ordering::Relaxed);
     let _ = bridge.join();
     if watchdog.is_expired() && !cancel.load(Ordering::Relaxed) {
@@ -191,12 +177,11 @@ pub fn run(
     // partly cached file still counts as bytes moved for the plain engine, so
     // it has to for this one too.
     let bytes: u64 = outcome
-        .files
-        .iter()
+        .files()
         .map(|f| std::fs::metadata(&f.local_path).map_or(0, |m| m.len()))
         .sum();
 
-    for failure in &outcome.failures {
+    for failure in outcome.failures() {
         diag.note(
             1,
             "ns",
@@ -212,8 +197,8 @@ pub fn run(
         threads: Some(setup.web_seeds),
         filter: setup.filter,
         bytes: if bytes == 0 { reported } else { bytes },
-        files_ok: outcome.files.len(),
-        files_failed: outcome.failures.len(),
+        files_ok: outcome.ok_count(),
+        files_failed: outcome.failure_count(),
         files_total: reachable.len(),
         skipped_uncovered: skipped,
         elapsed,
@@ -221,65 +206,27 @@ pub fn run(
     })
 }
 
-// The C ABI's log sink installer, taken straight from the SDK's `c_api.h`.
-//
-// Declared here rather than through a new `nodestone-sys` dependency: the symbol
-// is already linked in through `nodestone-core`, and one three-argument function
-// does not justify a second crate pin in the workspace.
-extern "C" {
-    fn nodestone_client_set_log_callback(
-        client: *mut c_void,
-        callback: Option<extern "C" fn(c_int, *const c_char, *mut c_void)>,
-        user: *mut c_void,
-    );
-}
-
-fn set_sdk_log_callback(
-    client: *mut c_void,
-    callback: Option<extern "C" fn(c_int, *const c_char, *mut c_void)>,
-    user: *mut c_void,
-) {
-    unsafe { nodestone_client_set_log_callback(client, callback, user) }
-}
-
-/// Forwards one SDK log line into [`Diag`].
-///
-/// `user` is the `Arc<Diag>` handed over by [`run`] via `Arc::into_raw`; the
-/// extra strong count keeps the sink alive for the length of the call, so a
-/// callback racing the end of `run` cannot touch freed memory.
-extern "C" fn sdk_log_callback(level: c_int, message: *const c_char, user: *mut c_void) {
-    if user.is_null() || message.is_null() {
-        return;
-    }
-    let sink = user as *const Diag;
-    unsafe {
-        Arc::increment_strong_count(sink);
-        let diag = Arc::from_raw(sink);
-        let text = CStr::from_ptr(message).to_string_lossy();
-        let scope = match level {
-            2 => "ns!error",
-            1 => "ns!warn",
-            _ => "ns",
-        };
-        diag.note(1, scope, text);
-    }
-}
-
 fn map_error(error: nodestone_core::Error) -> Error {
     Error::Sdk {
-        code: error.code,
-        message: format!("{}: {}", error.code_name, error.message),
+        code: error.code as i32,
+        message: format!("{}: {}", error.code_name(), error.message),
     }
 }
 
 /// Reports what the linked SDK is, for `nodestone matrix info`.
 pub fn describe_sdk(sdk_dir: Option<&Path>) -> Vec<(String, String)> {
     vec![
-        ("sdk version".to_string(), nodestone_core::sdk_version()),
-        ("ncp version".to_string(), nodestone_core::ncp_version()),
+        (
+            "sdk version".to_string(),
+            nodestone_core::sdk_version().to_string(),
+        ),
+        (
+            "ncp version".to_string(),
+            nodestone_core::ncp_version().to_string(),
+        ),
         (
             "libtorrent".to_string(),
-            nodestone_core::libtorrent_version(),
+            nodestone_core::libtorrent_version().to_string(),
         ),
         (
             "sdk dir".to_string(),

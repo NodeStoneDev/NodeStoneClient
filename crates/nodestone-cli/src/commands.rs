@@ -40,7 +40,7 @@ fn cmd_version(cli: &Cli) -> Result<i32> {
 }
 
 fn cmd_manifest(cli: &Cli, args: &ManifestArgs) -> Result<i32> {
-    let mut client = Client::open(build_config(cli))?;
+    let client = Client::open(build_config(cli))?;
     let rev = client.refresh_manifest()?;
     if args.revision_only {
         println!("{rev}");
@@ -52,7 +52,7 @@ fn cmd_manifest(cli: &Cli, args: &ManifestArgs) -> Result<i32> {
 }
 
 fn cmd_list(cli: &Cli, args: &ListArgs) -> Result<i32> {
-    let mut client = Client::open(build_config(cli))?;
+    let client = Client::open(build_config(cli))?;
     if client.local_revision() < 0 {
         client.refresh_manifest()?;
     }
@@ -155,7 +155,7 @@ fn cmd_download(cli: &Cli, args: &DownloadArgs) -> Result<i32> {
     if outcome.is_total_success() {
         Ok(0)
     } else {
-        for f in &outcome.failures {
+        for f in outcome.failures() {
             eprintln!("  failed {} : {}", f.nsfid_or_url, f.code_name);
         }
         Ok(1)
@@ -197,10 +197,12 @@ fn cmd_seed(cli: &Cli, args: &SeedArgs) -> Result<i32> {
     });
     let _ = state.save(&state_path(cli));
 
-    // Service until the disk check completes and it reaches seeding (or timeout).
+    // Poll until the disk check completes and the seed reaches seeding (or
+    // timeout). libtorrent runs its own session thread; polling the status is
+    // enough and avoids blocking forever inside `service_seed`.
     let mut waited = 0i32;
     loop {
-        let status = client.service_seed(&seeded, 1000)?;
+        let status = client.seed_status_for(&seeded)?;
         waited += 1000;
         if !cli.quiet {
             eprintln!(
@@ -239,7 +241,7 @@ fn cmd_status(cli: &Cli, args: &StatusArgs) -> Result<i32> {
         }
         return Ok(0);
     }
-    let mut client = Client::open(build_config(cli))?;
+    let client = Client::open(build_config(cli))?;
 
     let mut rows = Vec::new();
     let mut json = Vec::new();
@@ -252,7 +254,7 @@ fn cmd_status(cli: &Cli, args: &StatusArgs) -> Result<i32> {
             }
             Err(_) => {}
         }
-        if let Ok(status) = client.seed_status(&entry.torrenthash) {
+        if let Ok(status) = client.seed_status_for(&entry.torrenthash) {
             if args.json {
                 json.push(serde_json::to_value(&status).unwrap_or_default());
             } else {
@@ -399,7 +401,7 @@ fn cmd_daemon(cli: &Cli, args: &DaemonArgs) -> Result<i32> {
         // Make progress on every enabled seed for a slice of time.
         let seeds: Vec<SeedEntry> = state.enabled().cloned().collect();
         for entry in &seeds {
-            match client.service_seed(&entry.torrenthash, 1000) {
+            match client.seed_status_for(&entry.torrenthash) {
                 Ok(status) => {
                     if !cli.quiet {
                         eprintln!(
@@ -594,6 +596,7 @@ fn write_download_report(
     meta: &nodestone_core::TorrentMeta,
     outcome: &nodestone_core::BatchOutcome,
 ) -> Result<()> {
+    let failures: Vec<&nodestone_core::FileFailure> = outcome.failures().collect();
     let report = serde_json::json!({
         "torrent": {
             "hash": meta.torrenthash,
@@ -603,7 +606,7 @@ fn write_download_report(
         },
         "ok": outcome.ok_count(),
         "failed": outcome.failure_count(),
-        "failures": outcome.failures,
+        "failures": failures,
     });
     let text = serde_json::to_string_pretty(&report)
         .map_err(|e| Error::local(format!("serialize report: {e}")))?;

@@ -1,4 +1,9 @@
-# 升级到 NodeStoneSDK 0.4.0
+# 升级到 NodeStoneSDK 0.4.0（历史迁移记录）
+
+> **0.5.0 起请以根 [README](../README.md) 和 [0.5.0-rust-core.md](0.5.0-rust-core.md) 为准。**
+> 本文描述的 `nodestone-sys` / 预构建 `nodestone-native-*` 包与 CMake 流程属于 0.4.x；
+> 0.5 客户端直接依赖 SDK 的 Rust `nodestone-core`，原生层由 SDK 的固定 tag 构建，不再
+> 下载 0.4 预构建包。本文以下内容保留为历史迁移记录。
 
 0.4.0 再次破坏 C ABI，同时把 Rust 绑定从本仓库搬到 SDK 仓库的 `bindings/rust/`。
 

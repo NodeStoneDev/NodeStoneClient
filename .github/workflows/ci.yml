@@ -1,303 +1,253 @@
 name: ci
 
+# 0.5.0 "Rust core" CI.
+#
+# The client no longer consumes 0.4's prebuilt native bundles (nodestone-native-*
+# releases). Instead it compiles the Rust core crate (nodestone-core) from the
+# SDK source tree and links the pinned libtorrent fork as a shared library.
+# Therefore every job checks out NodeStoneDev/NodeStoneSDK into a sibling
+# `NodeStoneSDK/` directory (next to this repo's `client/`), and builds the
+# pinned libtorrent shared library exactly the way the SDK's own ci.yml does.
+#
+# SDK_REF below pins the released SDK tag that matches Cargo.toml's
+# nodestone-core dependency and provides scripts/fetch-libtorrent.sh. A
+# workflow_dispatch input `sdk_ref` can override it for pre-release testing.
+
 on:
   push:
-    branches: [main]
+    branches: [main, "feat/050-rust-core"]
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      sdk_ref:
+        description: "NodeStoneSDK ref to build against (default: native-v0.5.0-pre.1)"
+        required: false
+        type: string
 
 permissions:
   contents: read
 
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+  SDK_REF: native-v0.5.0-pre.1
+
 jobs:
-  windows:
-    name: build & test (windows x86_64)
-    runs-on: windows-latest
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust (stable, gnu)
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-pc-windows-gnu
-          components: rustfmt, clippy
-
-      - name: Install MSYS2 gcc (gnu link target)
-        uses: msys2/setup-msys2@v2
-        with:
-          msystem: UCRT64
-          update: false
-          install: >-
-            mingw-w64-ucrt-x86_64-gcc
-            unzip
-
-      # The prebuilt native layer (NodeStoneSDK shared libs + closure + headers)
-      # comes from NodeStoneSDK's native-release workflow. Its tag is read from
-      # .github/native-tag so both platforms, and this file and release.yml, can
-      # never disagree about which bundle they built against.
-      # A ca-bundle.crt is optional since SDK 0.2.0: TLS verifies against the
-      # system trust store, and NODESTONE_CA_BUNDLE is only an override.
-      - name: Fetch prebuilt native bundle
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $tag = (Get-Content .github/native-tag -Raw).Trim()
-          $base = "https://github.com/NodeStoneDev/NodeStoneSDK/releases/download/$tag"
-          Invoke-WebRequest -Uri "$base/nodestone-native-windows-x64.zip" -OutFile native.zip
-          Invoke-WebRequest -Uri "$base/nodestone-native-windows-x64.zip.sha256" -OutFile native.zip.sha256
-          # Verify before unpacking: the archive carries a DLL closure that is
-          # loaded into this process, so a truncated or swapped download must fail
-          # here rather than produce a confusing link error later.
-          $expected = ((Get-Content native.zip.sha256 -Raw).Trim() -split '\s+')[0].ToLower()
-          $actual = (Get-FileHash native.zip -Algorithm SHA256).Hash.ToLower()
-          if ($actual -ne $expected) {
-            throw "native bundle sha256 mismatch: expected $expected, got $actual"
-          }
-          Write-Host "native bundle $tag sha256 $actual"
-          Expand-Archive -Path native.zip -DestinationPath "$env:GITHUB_WORKSPACE/sdk-src"
-          # The archive contains a top-level nodestone-native-windows-x64/ directory.
-          $inner = Get-ChildItem "$env:GITHUB_WORKSPACE/sdk-src" -Directory | Select-Object -First 1
-          Move-Item $inner.FullName "$env:GITHUB_WORKSPACE/sdk"
-          Get-ChildItem "$env:GITHUB_WORKSPACE/sdk/bin" | Select-Object Name
-
-      - name: Configure native env
-        shell: bash
-        run: |
-          echo "NODESTONE_SDK_DIR=$GITHUB_WORKSPACE/sdk" >> "$GITHUB_ENV"
-          # Optional override only: the SDK uses the system trust store by default,
-          # so an absent bundle is a supported configuration, not a broken one.
-          if [ -f "$GITHUB_WORKSPACE/sdk/bin/ca-bundle.crt" ]; then
-            echo "NODESTONE_CA_BUNDLE=$GITHUB_WORKSPACE/sdk/bin/ca-bundle.crt" >> "$GITHUB_ENV"
-          fi
-          echo "C:/msys64/ucrt64/bin" >> "$GITHUB_PATH"
-          echo "$GITHUB_WORKSPACE/sdk/bin" >> "$GITHUB_PATH"
-
-      - name: Cache cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-
-      - name: fmt
-        run: cargo fmt --all -- --check
-
-      - name: clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
-      - name: build
-        run: cargo build --workspace --release --target x86_64-pc-windows-gnu
-
-      - name: unit tests
-        run: cargo test --workspace --release --target x86_64-pc-windows-gnu
-
-      - name: smoke test (real manifest fetch)
-        run: |
-          export NODESTONE_DATA_DIR="$RUNNER_TEMP/nodestone-data"
-          ./target/x86_64-pc-windows-gnu/release/nodestone.exe version
-          ./target/x86_64-pc-windows-gnu/release/nodestone.exe manifest
-          ./target/x86_64-pc-windows-gnu/release/nodestone.exe list
-
   linux:
-    name: build & test (linux x86_64)
-    runs-on: ubuntu-latest
+    name: build & test (linux x86_64, glibc 2.35 floor)
+    runs-on: ubuntu-22.04
     defaults:
       run:
-        shell: bash
-    env:
-      RUST_TARGET: x86_64-unknown-linux-gnu
+        working-directory: client
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout client
+        uses: actions/checkout@v4
+        with:
+          path: client
+
+      - name: Checkout NodeStoneSDK (Rust core source)
+        uses: actions/checkout@v4
+        with:
+          repository: NodeStoneDev/NodeStoneSDK
+          ref: ${{ inputs.sdk_ref || env.SDK_REF }}
+          path: NodeStoneSDK
 
       - name: Install Rust (stable)
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
 
-      # The FFI layer comes from the prebuilt bundle, so no C++ build deps are
-      # needed — only a working C linker, which ubuntu-latest provides.
-      # Tag source and hash check are the same as the Windows job above.
-      - name: Fetch prebuilt native bundle
+      # Keep this package list identical to the SDK's Linux CI job: libtorrent
+      # is built from the pinned fork against distro Boost/OpenSSL/SQLite/zlib.
+      - name: Install libtorrent build dependencies
         run: |
           set -euo pipefail
-          tag="$(cat .github/native-tag)"
-          base="https://github.com/NodeStoneDev/NodeStoneSDK/releases/download/$tag"
-          curl -fsSL -o native.tar.gz "$base/nodestone-native-linux-x64.tar.gz"
-          curl -fsSL -o native.tar.gz.sha256 "$base/nodestone-native-linux-x64.tar.gz.sha256"
-          expected="$(awk '{print $1}' native.tar.gz.sha256)"
-          actual="$(sha256sum native.tar.gz | awk '{print $1}')"
-          if [ "$actual" != "$expected" ]; then
-            echo "ERROR: native bundle sha256 mismatch: expected $expected, got $actual"
-            exit 1
-          fi
-          echo "native bundle $tag sha256 $actual"
-          mkdir -p sdk-src
-          tar -xzf native.tar.gz -C sdk-src
-          inner="$(find sdk-src -maxdepth 1 -mindepth 1 -type d | head -n1)"
-          mv "$inner" sdk
-          echo "--- bundle sdk/ ---"
-          ls -la sdk
-          echo "--- bundle sdk/lib ---"
-          ls -la sdk/lib
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build git pkg-config \
+            libboost-dev libssl-dev libsqlite3-dev zlib1g-dev
 
-      # The bundle ships dependency .so files under their versioned filenames
-      # (e.g. libcurl.so.4.7.0) but does NOT include the SONAME symlink the loader
-      # looks up (libcurl.so.4). Without these links the loader falls back to the
-      # *system* copy (which may need a newer OpenSSL than the bundle ships) and
-      # the binary fails to start. Create them so sdk/lib is a complete closure.
-      - name: Link bundle SONAMEs
+      - name: Build pinned libtorrent (shared)
         run: |
           set -euo pipefail
-          python3 - sdk/lib <<'PY'
-          import os, struct, sys
-          def elf_soname(path):
-              with open(path, "rb") as f:
-                  data = f.read()
-              if data[:4] != b"\x7fELF" or data[4] != 2:
-                  return None
-              endian = "<" if data[5] == 1 else ">"
-              e = struct.unpack_from(endian + "16sHHIQQQIHHHHHH", data, 0)
-              shoff, shentsize, shnum = e[6], e[11], e[12]
-              shs = [struct.unpack_from(endian + "IIQQQQIIQQ", data, shoff + i * shentsize) for i in range(shnum)]
-              for sh in shs:
-                  if sh[1] == 6:  # SHT_DYNAMIC
-                      strtab = shs[sh[6]]; str_off = strtab[4]; off, size = sh[4], sh[5]
-                      for j in range(size // 16):
-                          tag, val = struct.unpack_from(endian + "QQ", data, off + j * 16)
-                          if tag == 0:
-                              break
-                          if tag == 14:  # DT_SONAME
-                              end = data.find(b"\x00", str_off + val)
-                              return data[str_off + val:end].decode()
-              return None
-          lib = sys.argv[1]
-          for name in sorted(os.listdir(lib)):
-              if ".so" not in name:
-                  continue
-              p = os.path.join(lib, name)
-              if os.path.islink(p) or not os.path.isfile(p):
-                  continue
-              so = elf_soname(p)
-              if so and so != name:
-                  link = os.path.join(lib, so)
-                  if not os.path.exists(link):
-                      os.symlink(name, link)
-                      print(f"soname link {so} -> {name}")
-          PY
-          echo "--- sdk/lib after SONAME links ---"
-          # Name-agnostic diagnostic: the closure changes with the SDK's internals
-          # (0.2.0 drops libcurl and its transitive tree). `|| true` because this
-          # step runs under `set -euo pipefail` and `head` closes the pipe early.
-          ls sdk/lib | head -n 30 || true
-
-      - name: Configure native env
-        run: |
-          echo "NODESTONE_SDK_DIR=$GITHUB_WORKSPACE/sdk" >> "$GITHUB_ENV"
-          # Optional override only (see the Windows job above).
-          if [ -f "$GITHUB_WORKSPACE/sdk/lib/ca-bundle.crt" ]; then
-            echo "NODESTONE_CA_BUNDLE=$GITHUB_WORKSPACE/sdk/lib/ca-bundle.crt" >> "$GITHUB_ENV"
-          fi
-          # Runtime .so resolution for cargo run / the smoke test.
-          echo "LD_LIBRARY_PATH=$GITHUB_WORKSPACE/sdk/lib" >> "$GITHUB_ENV"
-
-      - name: Cache cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          LT_SRC="$RUNNER_TEMP/libtorrent-ns"
+          LT_BUILD="$RUNNER_TEMP/libtorrent-build"
+          LT_PREFIX="$RUNNER_TEMP/lt-install"
+          bash ../NodeStoneSDK/scripts/fetch-libtorrent.sh "$LT_SRC"
+          cmake -S "$LT_SRC" -B "$LT_BUILD" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$LT_PREFIX" \
+            -DCMAKE_INSTALL_LIBDIR=lib \
+            -DBUILD_SHARED_LIBS=ON \
+            -Dwebtorrent=OFF \
+            -Dbuild_tests=OFF \
+            -Dbuild_examples=OFF \
+            -Dbuild_tools=OFF \
+            -Dpython-bindings=OFF
+          cmake --build "$LT_BUILD"
+          cmake --install "$LT_BUILD"
+          {
+            echo "NODESTONE_LIBTORRENT_PREFIX=$LT_PREFIX"
+            echo "RUSTFLAGS=-L native=$LT_PREFIX/lib -C link-arg=-Wl,-rpath,$LT_PREFIX/lib"
+          } >> "$GITHUB_ENV"
 
       - name: fmt
         run: cargo fmt --all -- --check
 
       - name: clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      - name: build
-        run: cargo build --workspace --release --target "$RUST_TARGET"
+      - name: test
+        run: cargo test --workspace --locked
 
-      - name: unit tests
-        run: cargo test --workspace --release --target "$RUST_TARGET"
+  windows:
+    name: build & test (windows x86_64, UCRT64)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+        working-directory: client
+    steps:
+      - name: Checkout client
+        uses: actions/checkout@v4
+        with:
+          path: client
 
-      - name: rpath / link wiring check
+      - name: Checkout NodeStoneSDK (Rust core source)
+        uses: actions/checkout@v4
+        with:
+          repository: NodeStoneDev/NodeStoneSDK
+          ref: ${{ inputs.sdk_ref || env.SDK_REF }}
+          path: NodeStoneSDK
+
+      - name: Install Rust (stable, gnu)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable-x86_64-pc-windows-gnu
+          components: rustfmt, clippy
+
+      # UCRT64 toolchain mirroring the SDK's Windows CI (python is required by
+      # libtorrent's build scripts).
+      - name: Install MSYS2 toolchain
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git
+            python
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-sqlite3
+            mingw-w64-ucrt-x86_64-zlib
+            mingw-w64-ucrt-x86_64-boost
+
+      - name: Build pinned libtorrent (shared)
         run: |
           set -euo pipefail
-          BIN="target/$RUST_TARGET/release/nodestone"
-          echo "=== DT_RPATH / DT_RUNPATH on the exe ==="
-          ( readelf -d "$BIN" | grep -Ei 'rpath|runpath' ) || echo "(no rpath tags)"
-          echo "=== ldd (bundle libs must resolve) ==="
-          ldd "$BIN"
+          LT_SRC="$RUNNER_TEMP/libtorrent-ns"
+          LT_BUILD="$RUNNER_TEMP/libtorrent-build"
+          LT_PREFIX_WIN="$(cygpath -m "$RUNNER_TEMP")/lt-install"
+          bash ../NodeStoneSDK/scripts/fetch-libtorrent.sh "$LT_SRC"
+          cmake -S "$(cygpath -m "$LT_SRC")" -B "$(cygpath -m "$LT_BUILD")" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$LT_PREFIX_WIN" \
+            -DCMAKE_INSTALL_LIBDIR=lib \
+            -DBUILD_SHARED_LIBS=ON \
+            -Dwebtorrent=OFF \
+            -Dbuild_tests=OFF \
+            -Dbuild_examples=OFF \
+            -Dbuild_tools=OFF \
+            -Dpython-bindings=OFF
+          cmake --build "$(cygpath -m "$LT_BUILD")"
+          cmake --install "$(cygpath -m "$LT_BUILD")"
+          {
+            echo "NODESTONE_LIBTORRENT_PREFIX=$LT_PREFIX_WIN"
+            echo "NODESTONE_BOOST_PREFIX=$(cygpath -m "$MINGW_PREFIX")"
+            echo "NODESTONE_OPENSSL_PREFIX=$(cygpath -m "$MINGW_PREFIX")"
+          } >> "$GITHUB_ENV"
 
-      - name: smoke test (real manifest fetch)
+      - name: fmt
+        run: |
+          export PATH="$(cygpath -u "${CARGO_HOME:-$HOME/.cargo}")/bin:$HOME/.cargo/bin:$PATH"
+          cargo fmt --all -- --check
+
+      - name: clippy
+        run: |
+          export PATH="$(cygpath -u "${CARGO_HOME:-$HOME/.cargo}")/bin:$HOME/.cargo/bin:$PATH"
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: test
+        run: |
+          export PATH="$(cygpath -u "${CARGO_HOME:-$HOME/.cargo}")/bin:$HOME/.cargo/bin:$PATH"
+          cargo test --workspace --locked
+
+  macos:
+    name: build & test (macos arm64)
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: client
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+    steps:
+      - name: Checkout client
+        uses: actions/checkout@v4
+        with:
+          path: client
+
+      - name: Checkout NodeStoneSDK (Rust core source)
+        uses: actions/checkout@v4
+        with:
+          repository: NodeStoneDev/NodeStoneSDK
+          ref: ${{ inputs.sdk_ref || env.SDK_REF }}
+          path: NodeStoneSDK
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Install libtorrent build dependencies
         run: |
           set -euo pipefail
-          export NODESTONE_DATA_DIR="$RUNNER_TEMP/nodestone-data"
-          BIN="target/$RUST_TARGET/release/nodestone"
-          "$BIN" version
-          "$BIN" manifest
-          "$BIN" list
+          brew install cmake ninja boost openssl@3
 
-      # Reproduce the release packaging layout (SONAME symlinks beside the exe, no
-      # LD_LIBRARY_PATH) and prove the extracted binary runs purely off its $ORIGIN
-      # rpath. This catches "works in CI, broken tarball" before the tag is cut.
-      - name: packaged-layout runtime smoke
+      - name: Build pinned libtorrent (shared)
         run: |
           set -euo pipefail
-          BIN="target/$RUST_TARGET/release/nodestone"
-          STAGE="$RUNNER_TEMP/stage/linux-x64"
-          mkdir -p "$STAGE"
-          cp "$BIN" "$STAGE/"
-          cp sdk/lib/*.so* "$STAGE/" 2>/dev/null || true
-          # The bundle is not required to ship a CA bundle (system trust store is
-          # the default), and this step runs under `set -euo pipefail`.
-          cp sdk/lib/ca-bundle.crt "$STAGE/" 2>/dev/null || true
-          # Create SONAME symlinks for every ELF .so so the dynamic loader can find
-          # them by the names recorded in DT_NEEDED.
-          python3 - "$STAGE" <<'PY'
-          import os, struct, sys
-          def elf_soname(path):
-              with open(path, 'rb') as f:
-                  data = f.read()
-              if data[:4] != b'\x7fELF' or data[4] != 2:
-                  return None
-              endian = '<' if data[5] == 1 else '>'
-              e = struct.unpack_from(endian + '16sHHIQQQIHHHHHH', data, 0)
-              shoff, shentsize, shnum = e[6], e[11], e[12]
-              shs = [struct.unpack_from(endian + 'IIQQQQIIQQ', data, shoff + i * shentsize) for i in range(shnum)]
-              for sh in shs:
-                  if sh[1] == 6:  # SHT_DYNAMIC
-                      strtab = shs[sh[6]]; str_off = strtab[4]; off = sh[4]; size = sh[5]
-                      for j in range(size // 16):
-                          tag, val = struct.unpack_from(endian + 'QQ', data, off + j * 16)
-                          if tag == 0:
-                              break
-                          if tag == 14:  # DT_SONAME
-                              end = data.find(b'\x00', str_off + val)
-                              return data[str_off + val:end].decode()
-              return None
-          stage = sys.argv[1]
-          for name in sorted(os.listdir(stage)):
-              if '.so' not in name:
-                  continue
-              p = os.path.join(stage, name)
-              if os.path.islink(p) or not os.path.isfile(p):
-                  continue
-              so = elf_soname(p)
-              if so and so != name:
-                  link = os.path.join(stage, so)
-                  if not os.path.exists(link):
-                      os.symlink(name, link)
-                      print(f"soname link {so} -> {name}")
-          PY
-          echo "=== staged files ==="
-          ls -la "$STAGE"
-          echo "=== run WITHOUT LD_LIBRARY_PATH (relies on \$ORIGIN rpath) ==="
-          ( unset LD_LIBRARY_PATH; export NODESTONE_DATA_DIR="$RUNNER_TEMP/nodestone-data"; cd "$STAGE" && ./nodestone version )
+          LT_SRC="$RUNNER_TEMP/libtorrent-ns"
+          LT_BUILD="$RUNNER_TEMP/libtorrent-build"
+          LT_PREFIX="$RUNNER_TEMP/lt-install"
+          bash ../NodeStoneSDK/scripts/fetch-libtorrent.sh "$LT_SRC"
+          cmake -S "$LT_SRC" -B "$LT_BUILD" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$LT_PREFIX" \
+            -DCMAKE_PREFIX_PATH="$(brew --prefix openssl@3);$(brew --prefix boost)" \
+            -DBUILD_SHARED_LIBS=ON \
+            -Dwebtorrent=OFF \
+            -Dbuild_tests=OFF \
+            -Dbuild_examples=OFF \
+            -Dbuild_tools=OFF \
+            -Dpython-bindings=OFF
+          cmake --build "$LT_BUILD"
+          cmake --install "$LT_BUILD"
+          {
+            echo "NODESTONE_LIBTORRENT_PREFIX=$LT_PREFIX"
+            echo "NODESTONE_BOOST_PREFIX=$(brew --prefix boost)"
+            echo "NODESTONE_OPENSSL_PREFIX=$(brew --prefix openssl@3)"
+            echo "RUSTFLAGS=-L native=$LT_PREFIX/lib -C link-arg=-Wl,-rpath,$LT_PREFIX/lib"
+          } >> "$GITHUB_ENV"
+
+      - name: fmt
+        run: cargo fmt --all -- --check
+
+      - name: clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: test
+        run: cargo test --workspace --locked

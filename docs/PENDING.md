@@ -1,17 +1,28 @@
 # PENDING
 
-待办与已知取舍，供后续迭代参考。只列**尚未完成**的条目；编号不重排，以免与历史讨论里的 P-N 引用错位。
+0.5.0-pre.1 之后仍然明确的待办与已知取舍。0.5 的设计和不变量见
+[0.5.0-rust-core.md](0.5.0-rust-core.md)；当前版本对使用者的限制以根
+[README](../README.md) 的“已知限制”为准。旧的 0.4 预构建原生包流程记录保留在
+[sdk-upgrade.md](sdk-upgrade.md)，仅作历史参考。
 
-## P-2 Linux 预编译产物（已接入）
+## 功能缺口
 
-已接入（`native-v0.1.1` 起）：
+- `fail_fast` 与 `max_parallel_torrents` 目前仅被配置解析，批处理仍按顺序执行。
+- `set_options` 返回结构化不支持错误；`detect_network_cost` 没有自动探测。
+- 磁力链接投递以及仅有磁力链接的种子返回明确错误。
+- HTTP 层没有自动重试/退避；错误带 `retryable` 标志，由调用方决定重试。
+- `service_seed` / 做种恢复、跨平台停止与暂停路径仍需真实网络和长时间运行覆盖。
 
-1. NodeStoneSDK 侧已发布 `nodestone-native-linux-x64.tar.gz`（`lib/` 下为自包含非 glibc `.so` 闭包，构建于 ubuntu-22.04 ⇒ glibc ≥ 2.35）。
-2. `.github/workflows/release.yml` 增加 `linux` job（`ubuntu-22.04`，target `x86_64-unknown-linux-gnu`），打包 `nodestone-<ver>-linux-x64.tar.gz`（含二进制 + `.so` 闭包 + SONAME 符号链接 + 头文件 + README；`ca-bundle.crt` 自 SDK 0.2.0 起为可选）。
-3. `build.rs` 的 Linux 分支链接 `sdk/lib/libnodestone.so`，并把 `sdk/lib` 里的 `.so` 闭包按目录枚举复制到目标目录（不按库名白名单）。`crates/nodestone-cli/build.rs` 给二进制注入 `$ORIGIN` 的 `DT_RPATH`（`-Wl,--disable-new-dtags` 保证传递依赖生效），因此把 `.so` 闭包放二进制同目录即可直接运行。
+## 跨平台与发布
 
-遗留注意：原生包里的闭包 `.so` 只带版本化文件名（如 `libcurl.so.4.7.0`，SONAME 为 `libcurl.so.4`），包内没有对应 SONAME 符号链接；`release.yml` 打包时已用 Python 按 DT_SONAME 自动补建。（0.2.0 起闭包只剩 Boost/OpenSSL/sqlite 那几个，机制不变。）
+- 尚未在 Linux/macOS 上运行真实网络下载与做种；0.5 的真实网络验收目前只有
+  Windows 本机的完整版本下载、loopback peer-only 回取和 30 分钟做种。
+- 发布包不包含 macOS x86_64（仅 arm64，ad-hoc 签名且未公证）；Linux 包要求
+  glibc ≥ 2.35。
+- 0.5.0 之前需完成 Java/.NET 发布包在真实网络下的验收，以及与 0.4 plain/ns 的
+  同环境性能对比。
 
-## P-4 常驻服务化
+## 常驻服务
 
-`daemon` 目前是前台进程。后续可加系统服务集成（Windows Service / systemd）以及 Status/控制接口，为 Desktop / WebUI 提供 RPC。
+`daemon` 目前是前台进程。后续可加系统服务集成（Windows Service / systemd）以及
+Status/控制接口，为 Desktop / WebUI 提供 RPC。

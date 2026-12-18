@@ -1,6 +1,6 @@
 //! Give the `nodestone` executable an `$ORIGIN` rpath on Linux so the bundled
-//! `libnodestone.so` + its full `.so` closure (shipped next to the binary in the
-//! release tarball) are found without LD_LIBRARY_PATH.
+//! non-system `.so` closure (shipped next to the binary in the release tarball)
+//! is found without LD_LIBRARY_PATH.
 //!
 //! `--disable-new-dtags` forces the classic `DT_RPATH` (instead of the modern
 //! `DT_RUNPATH`). `DT_RUNPATH` applies only to an object's *direct* dependencies,
@@ -11,9 +11,9 @@
 //! On Windows this is a no-op: the DLL search path picks up siblings of the exe
 //! automatically, and there is no rpath concept.
 //!
-//! On macOS the SDK's install name is `@rpath/libnodestone.0.dylib`; the release
-//! tarball places the dylib closure beside the binary, so the executable needs
-//! an `@executable_path` rpath entry to resolve it without DYLD_LIBRARY_PATH.
+//! On macOS the release tarball places the non-system dylib closure beside the
+//! binary, so the executable needs an `@executable_path` rpath entry to resolve
+//! it without DYLD_LIBRARY_PATH.
 
 use std::env;
 

@@ -6,7 +6,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0-pre.1"
 edition = "2021"
 rust-version = "1.74"
 license = "Apache-2.0"
@@ -16,9 +16,9 @@ authors = ["Nodestone contributors"]
 [workspace.dependencies]
 nodestone-matrix = { path = "crates/nodestone-matrix" }
 
-# Rust bindings live in the SDK repository and are pinned to the native bundle
-# tag; Cargo.lock records the exact commit.
-nodestone-core = { git = "https://github.com/NodeStoneDev/NodeStoneSDK", tag = "native-v0.4.0" }
+# 0.5.0 Rust-core rewrite: consume the released SDK core. The matching SDK tag
+# also provides scripts/fetch-libtorrent.sh and the native engine C++ shim.
+nodestone-core = { git = "https://github.com/NodeStoneDev/NodeStoneSDK.git", tag = "native-v0.5.0-pre.1" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

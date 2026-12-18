@@ -64,20 +64,25 @@ Tongstone 原仓库的矩阵功能已完整迁入本仓，原仓库保留为只�
 
 ## 依赖与构建
 
-`nodestone-matrix` 只依赖工作区里的 `nodestone-core`（NodeStoneSDK 仓库
-`bindings/rust/nodestone-core` 的 git 依赖，pin 在 `native-v0.4.0`）以及 `serde`、
-`serde_json`、`ureq`（工作区依赖）。不新增外部服务或私有依赖。
+`nodestone-matrix` 使用工作区里的 `nodestone-core`（固定到 NodeStoneSDK 的 tag，见
+`Cargo.toml` 与 `.github/native-tag`）以及 `serde`、`serde_json`、`ureq`。不新增外部
+服务或私有依赖。
+
+构建需要先按根 [README](../README.md) 准备固定版本的 libtorrent 与 `NODESTONE_LIBTORRENT_PREFIX`；
+完整的 Linux / Windows / macOS 命令见 `.github/workflows/ci.yml` 与 `release.yml`。示例：
 
 ```bash
-export NODESTONE_SDK_DIR="C:/path/to/nodestone-native-windows-x64"
-cargo build --release --target x86_64-pc-windows-gnu
-./target/x86_64-pc-windows-gnu/release/nodestone.exe matrix info
-./target/x86_64-pc-windows-gnu/release/nodestone.exe matrix run minecraft-1.20-full \
+export NODESTONE_LIBTORRENT_PREFIX=/path/to/libtorrent-install
+export RUSTFLAGS="-L native=$NODESTONE_LIBTORRENT_PREFIX/lib -C link-arg=-Wl,-rpath,$NODESTONE_LIBTORRENT_PREFIX/lib"
+cargo build --release
+./target/release/nodestone matrix info
+./target/release/nodestone matrix run minecraft-1.0-full \
   --engine plain --sources origin --max-files 2 --max-bytes 1048576 --timeout 30
 ```
 
-运行时 `nodestone.dll` 需要与 `nodestone.exe` 同目录（或位于 PATH 中），与既有 CLI 的
-发布布局一致。
+Windows 使用 MSYS2 UCRT64 工具链，`cargo build` 的构建脚本会把 libtorrent、OpenSSL 与
+MinGW 运行时 DLL 放进产物目录；Linux/macOS 的发布归档由 `release.yml` 收集非系统动态库
+闭包放到 `nodestone` 旁边。
 
 ## 测试
 
