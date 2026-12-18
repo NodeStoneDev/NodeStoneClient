@@ -170,7 +170,7 @@ jobs:
           cmake --install "$LT_BUILD"
           {
             echo "NODESTONE_LIBTORRENT_PREFIX=$LT_PREFIX"
-            echo "RUSTFLAGS=-L native=$LT_PREFIX/lib -C link-arg=-Wl,-rpath,\$ORIGIN -C link-arg=-Wl,--disable-new-dtags"
+            echo "RUSTFLAGS=-L native=$LT_PREFIX/lib"
           } >> "$GITHUB_ENV"
 
       - name: Build release binary
@@ -391,7 +391,7 @@ jobs:
           cmake --install "$LT_BUILD"
           {
             echo "NODESTONE_LIBTORRENT_PREFIX=$LT_PREFIX"
-            echo "RUSTFLAGS=-L native=$LT_PREFIX/lib -C link-arg=-Wl,-rpath,\$ORIGIN -C link-arg=-Wl,--disable-new-dtags"
+            echo "RUSTFLAGS=-L native=$LT_PREFIX/lib"
           } >> "$GITHUB_ENV"
 
       - name: Build release binary
@@ -840,7 +840,7 @@ jobs:
             echo "NODESTONE_LIBTORRENT_PREFIX=$LT_PREFIX"
             echo "NODESTONE_BOOST_PREFIX=$(brew --prefix boost)"
             echo "NODESTONE_OPENSSL_PREFIX=$(brew --prefix openssl@3)"
-            echo "RUSTFLAGS=-L native=$LT_PREFIX/lib -C link-arg=-Wl,-rpath,@executable_path"
+            echo "RUSTFLAGS=-L native=$LT_PREFIX/lib"
           } >> "$GITHUB_ENV"
 
       - name: Build release binary
