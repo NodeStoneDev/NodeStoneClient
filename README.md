@@ -4,7 +4,7 @@ NodeStone 生态的 Minecraft Java 版下载 / 做种客户端。0.5 起直接�
 
 功能定位：**下载 Minecraft → 持续做种 → 作为 seeder 参与 BitTorrent v2 / DHT / PEX → 自动跟随清单更新并做种最新版本**。先交付 CLI，`daemon` 常驻进程为后续 Desktop / WebUI 复用同一核心。
 
-**状态：`0.5.0-pre.1` 预发布，尚不稳定。** 0.4.x 仍是稳定线；0.5 为破坏性架构重写，迁移与设计记录见 [docs/0.5.0-rust-core.md](docs/0.5.0-rust-core.md) 和 SDK 的 `docs/rewrite-0.5.md`。
+**状态：`0.5.0` 正式发布。** 0.5 为破坏性架构重写，迁移与设计记录见 [docs/0.5.0-rust-core.md](docs/0.5.0-rust-core.md) 和 SDK 的 `docs/rewrite-0.5.md`。
 
 ## 特性
 
@@ -23,7 +23,7 @@ crates/
 └── nodestone-cli    # clap 命令行前端、daemon 与状态持久化
 ```
 
-`Cargo.toml` 的 `nodestone-core` 固定到 SDK 的 git tag `native-v0.5.0-pre.1`（正式迁移时与 `.github/native-tag` 同步）。SDK 的 core 与引擎构建参数在 [NodeStoneSDK](https://github.com/NodeStoneDev/NodeStoneSDK) 仓库的 `docs/` 中维护。
+`Cargo.toml` 的 `nodestone-core` 固定到 SDK 的 git tag `native-v0.5.0`，并与 `.github/native-tag` 同步。SDK 的 core 与引擎构建参数在 [NodeStoneSDK](https://github.com/NodeStoneDev/NodeStoneSDK) 仓库的 `docs/` 中维护。
 
 ## 构建
 
@@ -31,7 +31,7 @@ crates/
 
 ```bash
 # 1. 准备固定版本的 NodeStoneSDK 源码与 libtorrent（这里以 Linux 为例）
-git clone --branch native-v0.5.0-pre.1 https://github.com/NodeStoneDev/NodeStoneSDK
+git clone --branch native-v0.5.0 https://github.com/NodeStoneDev/NodeStoneSDK
 bash NodeStoneSDK/scripts/fetch-libtorrent.sh /tmp/libtorrent-ns
 cmake -S /tmp/libtorrent-ns -B /tmp/libtorrent-build -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/tmp/lt-install \
@@ -50,9 +50,9 @@ cargo test --workspace
 * **Linux**：用系统 C 链接器即可；发布包要求 glibc ≥ 2.35。本地构建/测试时 `RUSTFLAGS` 的 rpath 用于找到 libtorrent；发布包会把 libtorrent 等非系统运行时闭包放在 `nodestone` 旁。
 * **macOS**：需要 Xcode Command Line Tools；发布包为 arm64（macOS 15 构建，ad-hoc 签名、未公证），包内 dylib 闭包与可执行文件同目录，通过 `@executable_path` 解析。
 * **Windows**：使用 MSYS2 UCRT64 的 `gcc` 与 `x86_64-pc-windows-gnu` Rust 工具链；引擎构建脚本会把 libtorrent、OpenSSL 与 MinGW 运行时 DLL 复制到目标产物旁。示例：`export NODESTONE_LIBTORRENT_PREFIX=C:/path/to/lt-install; export NODESTONE_BOOST_PREFIX=C:/msys64/ucrt64; export NODESTONE_OPENSSL_PREFIX=C:/msys64/ucrt64`。
-* 依赖的 SDK 由 Cargo 按 tag 拉取；`.github/native-tag`（当前 `native-v0.5.0-pre.1`）与 `Cargo.toml`/`Cargo.lock` 必须保持一致。开发时也可以 `workflow_dispatch` 的 `sdk_ref` 临时指定同一提交。
+* 依赖的 SDK 由 Cargo 按 tag 拉取；`.github/native-tag`（当前 `native-v0.5.0`）与 `Cargo.toml`/`Cargo.lock` 必须保持一致。开发时也可以 `workflow_dispatch` 的 `sdk_ref` 临时指定同一提交。
 
-### 发布包内容（0.5.0-pre.1）
+### 发布包内容（0.5.0）
 
 * `nodestone-<版本>-windows-x64.zip`：`nodestone.exe` + 非系统 DLL 闭包（libtorrent、OpenSSL、MinGW 运行时等）+ `README.txt`、`VERSION`、`LICENSE`。
 * `nodestone-<版本>-linux-x64.tar.gz`：`nodestone` + 非系统 `.so` 闭包（libtorrent 等；glibc 等系统库不打入）+ 同上文本文件；二进制带 `$ORIGIN` rpath。
@@ -104,17 +104,20 @@ nodestone matrix run minecraft-1.0-full --engine ns --sources both --stall-timeo
 3. daemon 把做种集写入 `state.json`；每次启动读回并对每个 enabled 种子重新 `seed_torrent`（SDK 不跨会话保留），再循环 `service_seed`。
 4. 每轮 `refresh_manifest`，若清单 revision 变化就重新挑选目标（默认最新的 `*-full`）下载并加入做种。加 `--all` 则做种清单中所有 torrent；只有 raw-file/integrated 交付、缺少 torrent 元数据的条目会被跳过。
 
-## 已知限制（0.5.0-pre.1）
+## 已知限制（0.5.0）
 
-* 批处理目前顺序执行；`fail_fast` 与 `max_parallel_torrents` 仅被配置解析，尚未生效。
-* `set_options` 不支持（返回 `InvalidArgument`）；`detect_network_cost` 没有自动探测，网络计费状态默认 `unknown`，通过显式操作设置。
 * 磁力链接投递暂不支持；仅有磁力链接的种子返回明确错误。
-* HTTP 层没有自动重试/退避（错误带 `retryable` 标记）；DNS/TLS/连接取消依赖引擎与 HTTP 的轮询路径。
-* C ABI 为 generation 5（`nodestone5`，JSON 协议），不保证 pre 阶段最终稳定；每次变更都会升版本并同步 Java/.NET 绑定。
+* HTTP 层不会对普通网络错误自动重试/退避（错误带 `retryable` 标记）；过期直链的 401/403/404/410 会触发一次清单刷新后重试。
+* C ABI 版本为 0（库名 `nodestone`，JSON 协议）；ABI 0 内保持兼容，不兼容变更会提升 ABI 版本并同步 Java/.NET 绑定。
 * 未发布 macOS x86_64 客户端包；macOS arm64 本地签名、未走 Apple 公证。Windows 仅提供 x64 包。
 * Linux 包要求 glibc ≥ 2.35；Windows 使用 MinGW UCRT64 工具链，产物不依赖 MSVCRT 运行库。
 
-## 验证范围（2026-12-19，0.5.0-pre.1）
+## 验证范围（2026-12-22，0.5.0）
+
+* SDK 0.5.0 已发布 native-v0.5.0；0.5.0-pre.4 至 0.5.0 的修复补齐了批处理并发与 `fail_fast`、`set_options`、网络计费自动探测、代理/TLS、直链刷新、做种停止、磁力元数据导出、Windows arm64 与裁剪自检等能力。Client 0.5.0 使用同一 tag，并在 Linux/Windows/macOS CI 上复验构建与测试。
+* 真实网络下载与做种验收记录仍是 2026-12-19 的 `minecraft-1.0-full` 单机结果；发布前真实网络与干净安装检查项见 SDK 的 `docs/real-network-acceptance.md`，尚未完成的跨平台/公网项不视为已验证。
+
+### 历史记录（2026-12-19，0.5.0-pre.1）
 
 * Rust core 与引擎离线测试、C ABI 测试（11 项）、Java/.NET smoke 已在 SDK 0.5.0-pre.1 的三平台 CI 及本地验证；客户端 workspace 33 项测试（CLI 10、matrix 单元 8、集成 13、超时 2）在本机通过，并由 Linux/Windows/macOS 的 Client CI 复验。
 * 真实网络下载：完整 Minecraft `minecraft-1.0-full` 清单 487 个文件、53,782,490 字节，逐项失败 0；同一 core/引擎做种进程完成后，在仅允许 loopback peer 的过滤条件下由第二个客户端重新取回全部字节，seeder 的读取计数精确增加 53,782,490 字节（证明来自本地做种而非 WebSeed）。
@@ -123,7 +126,7 @@ nodestone matrix run minecraft-1.0-full --engine ns --sources both --stall-timeo
 
 ## CI / 发布
 
-* `.github/native-tag`：配套 NodeStoneSDK 版本，内容为 `native-v0.5.0-pre.1`；`ci.yml`、`platform-tests.yml` 与 `release.yml` 的 SDK checkout 默认都用它；`Cargo.toml` 的 `nodestone-core` git tag 与 `Cargo.lock` 保持一致。
+* `.github/native-tag`：配套 NodeStoneSDK 版本，内容为 `native-v0.5.0`；`ci.yml`、`platform-tests.yml` 与 `release.yml` 的 SDK checkout 默认都用它；`Cargo.toml` 的 `nodestone-core` git tag 与 `Cargo.lock` 保持一致。
 * `.github/workflows/ci.yml`：每次 push/PR 在 Linux x86_64（ubuntu-22.04）、Windows x86_64（UCRT64）、macOS arm64（macos-15）上从源码构建固定版本 libtorrent，运行 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings` 与 `cargo test --workspace --locked`。CI 不访问外部网络、不跑发布门。
 * `.github/workflows/platform-tests.yml`：仅手动触发，可选 `linux-arm64` / `macos-arm64` / `macos-x86_64` / `all`，执行同样的构建、lint 与测试；用于验证未纳入日常 CI 的架构。
 * `.github/workflows/release.yml`：推送 `v*` tag 时构建并发布四份 CLI 归档（见上）；`workflow_dispatch` 不填 `release_tag` 时只做构建与运行冒烟（dry-run），不创建 release。各 job 对同一 GitHub Release 并发安全地 `gh release view || gh release create --prerelease` 后 `gh release upload --clobber` 自己的归档与 `.sha256`。

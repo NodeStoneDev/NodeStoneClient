@@ -13,7 +13,7 @@ name: release
 # 0.5.0 "Rust core" packaging: the client no longer consumes 0.4's prebuilt
 # nodestone-native-* bundles. The SDK source is checked out beside the client
 # (NodeStoneSDK/) at the ref pinned by .github/native-tag (currently
-# `native-v0.5.0-pre.1`; workflow_dispatch may override it via `sdk_ref`), and
+# `native-v0.5.0`; workflow_dispatch may override it via `sdk_ref`), and
 # each job builds the pinned libtorrent fork as a shared library exactly the way
 # NodeStoneSDK's own ci.yml does. Each archive carries the binary, the
 # non-system runtime libraries copied beside it (libtorrent and its non-system
