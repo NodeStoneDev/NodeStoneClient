@@ -7,7 +7,7 @@ name: release
 #   * nodestone-<ver>-macos-arm64.tar.gz
 # plus a matching .sha256 for each archive. Every packaging job publishes to the
 # SAME GitHub pre-release; they race-safely create-or-reuse it (`gh release view
-# || gh release create --prerelease`) and then `gh release upload --clobber`
+# || gh release create [--prerelease]`) and then `gh release upload --clobber`
 # their own assets.
 #
 # 0.5.0 "Rust core" packaging: the client no longer consumes 0.4's prebuilt
@@ -267,10 +267,12 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          # Race-safe: any platform job may create the release first. 0.5.0-pre.*
-          # is a pre-release line; drop --prerelease when 0.5.0 stable ships.
+          # Race-safe: any platform job may create the release first. Tags with a
+          # pre-release suffix are published with --prerelease; stable tags are not.
           if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            create_args=(--title "nodestone $RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --generate-notes --prerelease)
+            prerelease_args=()
+            case "$RELEASE_TAG" in *-*) prerelease_args=(--prerelease);; esac
+            create_args=(--title "nodestone $RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --generate-notes "${prerelease_args[@]}")
             if [ "$GITHUB_REF_TYPE" = "tag" ]; then
               create_args+=(--verify-tag)
             else
@@ -488,10 +490,12 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          # Race-safe: any platform job may create the release first. 0.5.0-pre.*
-          # is a pre-release line; drop --prerelease when 0.5.0 stable ships.
+          # Race-safe: any platform job may create the release first. Tags with a
+          # pre-release suffix are published with --prerelease; stable tags are not.
           if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            create_args=(--title "nodestone $RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --generate-notes --prerelease)
+            prerelease_args=()
+            case "$RELEASE_TAG" in *-*) prerelease_args=(--prerelease);; esac
+            create_args=(--title "nodestone $RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --generate-notes "${prerelease_args[@]}")
             if [ "$GITHUB_REF_TYPE" = "tag" ]; then
               create_args+=(--verify-tag)
             else
@@ -719,10 +723,12 @@ jobs:
           set -euo pipefail
           export PATH="/c/Program Files/GitHub CLI:$PATH"
           cd dist
-          # Race-safe: any platform job may create the release first. 0.5.0-pre.*
-          # is a pre-release line; drop --prerelease when 0.5.0 stable ships.
+          # Race-safe: any platform job may create the release first. Tags with a
+          # pre-release suffix are published with --prerelease; stable tags are not.
           if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            create_args=(--title "nodestone $RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --generate-notes --prerelease)
+            prerelease_args=()
+            case "$RELEASE_TAG" in *-*) prerelease_args=(--prerelease);; esac
+            create_args=(--title "nodestone $RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --generate-notes "${prerelease_args[@]}")
             if [ "$GITHUB_REF_TYPE" = "tag" ]; then
               create_args+=(--verify-tag)
             else
@@ -1056,10 +1062,12 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          # Race-safe: any platform job may create the release first. 0.5.0-pre.*
-          # is a pre-release line; drop --prerelease when 0.5.0 stable ships.
+          # Race-safe: any platform job may create the release first. Tags with a
+          # pre-release suffix are published with --prerelease; stable tags are not.
           if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            create_args=(--title "nodestone $RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --generate-notes --prerelease)
+            prerelease_args=()
+            case "$RELEASE_TAG" in *-*) prerelease_args=(--prerelease);; esac
+            create_args=(--title "nodestone $RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --generate-notes "${prerelease_args[@]}")
             if [ "$GITHUB_REF_TYPE" = "tag" ]; then
               create_args+=(--verify-tag)
             else
