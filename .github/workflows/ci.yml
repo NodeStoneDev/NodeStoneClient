@@ -21,7 +21,7 @@ on:
   workflow_dispatch:
     inputs:
       sdk_ref:
-        description: "NodeStoneSDK ref to build against (default: native-v0.5.0)"
+        description: "NodeStoneSDK ref to build against (default: native-v0.5.1-pre.1)"
         required: false
         type: string
 
@@ -31,7 +31,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: "1"
-  SDK_REF: native-v0.5.0
+  SDK_REF: native-v0.5.1-pre.1
 
 jobs:
   linux:

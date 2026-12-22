@@ -214,10 +214,22 @@ impl Matrix {
     }
 
     /// Restricts the matrix to the given engines and filters.
-    pub fn narrowed(mut self, engines: &[Engine], filters: &[SourceFilter]) -> Self {
+    pub fn narrowed(self, engines: &[Engine], filters: &[SourceFilter]) -> Self {
+        self.narrowed_to(engines, filters, &[])
+    }
+
+    /// Restricts the matrix to the given engines, filters, and parallelism
+    /// levels. Empty slices leave that dimension unrestricted.
+    pub fn narrowed_to(
+        mut self,
+        engines: &[Engine],
+        filters: &[SourceFilter],
+        levels: &[usize],
+    ) -> Self {
         self.cells.retain(|c| {
             (engines.is_empty() || engines.contains(&c.engine))
                 && (filters.is_empty() || filters.contains(&c.filter))
+                && (levels.is_empty() || levels.contains(&c.threads))
         });
         self
     }

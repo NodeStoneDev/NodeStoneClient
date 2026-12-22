@@ -105,6 +105,17 @@ fn narrowing_keeps_only_the_requested_cells() {
 }
 
 #[test]
+fn narrowing_to_levels_selects_matching_parallelism() {
+    let matrix = Matrix::full(corpus_with(&[1024; 4]), Settings::default()).narrowed_to(
+        &[Engine::Plain, Engine::Nodestone],
+        &[SourceFilter::Both],
+        &[64],
+    );
+    let ids: Vec<String> = matrix.cells.iter().map(Cell::id).collect();
+    assert_eq!(ids, vec!["plain-64-both", "ns-64-both"]);
+}
+
+#[test]
 fn cell_ids_are_stable_and_unique() {
     let matrix = Matrix::full(corpus_with(&[1024; 4]), Settings::default());
     let ids: Vec<String> = matrix.cells.iter().map(Cell::id).collect();

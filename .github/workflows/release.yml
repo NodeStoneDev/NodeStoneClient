@@ -10,10 +10,14 @@ name: release
 # || gh release create [--prerelease]`) and then `gh release upload --clobber`
 # their own assets.
 #
+# Pre-release tags (a version containing `-`, e.g. 0.5.1-pre.1) publish only
+# the Windows x64 and Linux x64 archives; Linux arm64 and macOS arm64 are
+# skipped to keep pre-release validation fast.
+#
 # 0.5.0 "Rust core" packaging: the client no longer consumes 0.4's prebuilt
 # nodestone-native-* bundles. The SDK source is checked out beside the client
 # (NodeStoneSDK/) at the ref pinned by .github/native-tag (currently
-# `native-v0.5.0`; workflow_dispatch may override it via `sdk_ref`), and
+# `native-v0.5.1-pre.1`; workflow_dispatch may override it via `sdk_ref`), and
 # each job builds the pinned libtorrent fork as a shared library exactly the way
 # NodeStoneSDK's own ci.yml does. Each archive carries the binary, the
 # non-system runtime libraries copied beside it (libtorrent and its non-system
@@ -287,6 +291,7 @@ jobs:
 
   linux-arm64:
     name: package (linux aarch64)
+    if: ${{ !((github.ref_type == 'tag' && contains(github.ref_name, '-')) || (github.event_name == 'workflow_dispatch' && contains(inputs.release_tag || '', '-'))) }}
     # Native arm64 runner pinned to 22.04 to keep the glibc floor at 2.35.
     runs-on: ubuntu-22.04-arm
     defaults:
@@ -743,6 +748,7 @@ jobs:
 
   macos-arm64:
     name: package (macos arm64)
+    if: ${{ !((github.ref_type == 'tag' && contains(github.ref_name, '-')) || (github.event_name == 'workflow_dispatch' && contains(inputs.release_tag || '', '-'))) }}
     runs-on: macos-15
     defaults:
       run:

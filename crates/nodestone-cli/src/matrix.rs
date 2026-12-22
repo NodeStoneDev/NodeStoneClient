@@ -213,10 +213,14 @@ fn cmd_run(args: &MatrixArgs, run_args: &MatrixRunArgs) -> Result<()> {
         .iter()
         .map(|f| SourceFilter::parse(f))
         .collect::<Result<Vec<_>>>()?;
-    let matrix = Matrix::full(corpus.clone(), settings.clone()).narrowed(&engines, &filters);
+    let matrix = Matrix::full(corpus.clone(), settings.clone()).narrowed_to(
+        &engines,
+        &filters,
+        &run_args.level,
+    );
     if matrix.is_empty() {
         return Err(Error::Usage(
-            "no cell matches the requested engines and sources".into(),
+            "no cell matches the requested engines, sources, and levels".into(),
         ));
     }
 
