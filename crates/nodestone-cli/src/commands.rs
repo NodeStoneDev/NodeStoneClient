@@ -126,18 +126,31 @@ fn cmd_download(cli: &Cli, args: &DownloadArgs) -> Result<i32> {
 
     let mut line = ProgressLine::new();
     let mut last_pct = -1i64;
+    let mut last_files_done = -1i32;
+    let mut last_bytes_total = -1i64;
     let mut on_progress = |p: nodestone_core::Progress| {
         let pct = (p.fraction() * 100.0) as i64;
-        if pct != last_pct {
+        if pct != last_pct || p.files_done != last_files_done || p.bytes_total != last_bytes_total {
             last_pct = pct;
-            line.update(&format!(
-                "{}  {}/{} files  {}  {}",
-                percent(p.fraction()),
-                p.files_done,
-                p.files_total,
-                human_bytes(p.bytes_done),
-                human_rate(p.rate)
-            ));
+            last_files_done = p.files_done;
+            last_bytes_total = p.bytes_total;
+            if p.bytes_done == 0 && p.files_done == 0 && p.bytes_total > 0 {
+                line.update(&format!(
+                    "preparing  {}/{} files  {}",
+                    p.files_done,
+                    p.files_total,
+                    human_bytes(p.bytes_total)
+                ));
+            } else {
+                line.update(&format!(
+                    "{}  {}/{} files  {}  {}",
+                    percent(p.fraction()),
+                    p.files_done,
+                    p.files_total,
+                    human_bytes(p.bytes_done),
+                    human_rate(p.rate)
+                ));
+            }
         }
     };
 
