@@ -1,5 +1,6 @@
 //! Command implementations.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
@@ -86,7 +87,11 @@ fn cmd_list(cli: &Cli, args: &ListArgs) -> Result<i32> {
 }
 
 fn cmd_download(cli: &Cli, args: &DownloadArgs) -> Result<i32> {
-    let mut client = Client::open(build_config(cli))?;
+    let mut config = build_config(cli);
+    if let Some(connections) = args.web_seed_connections {
+        config.options.max_web_seed_connections = connections;
+    }
+    let mut client = Client::open(config)?;
     if client.local_revision() < 0 {
         client.refresh_manifest()?;
     }
@@ -124,7 +129,15 @@ fn cmd_download(cli: &Cli, args: &DownloadArgs) -> Result<i32> {
         return Err(Error::local("torrent has no resolvable origin URLs"));
     }
 
-    let mut line = ProgressLine::new();
+    let line = RefCell::new(ProgressLine::new());
+    let mut on_prepare = |p: nodestone_core::Progress| {
+        line.borrow_mut().update(&format!(
+            "preparing  {}/{} files  {}",
+            p.files_done,
+            p.files_total,
+            human_bytes(p.bytes_total)
+        ));
+    };
     let mut last_pct = -1i64;
     let mut last_files_done = -1i32;
     let mut last_bytes_total = -1i64;
@@ -134,28 +147,24 @@ fn cmd_download(cli: &Cli, args: &DownloadArgs) -> Result<i32> {
             last_pct = pct;
             last_files_done = p.files_done;
             last_bytes_total = p.bytes_total;
-            if p.bytes_done == 0 && p.files_done == 0 && p.bytes_total > 0 {
-                line.update(&format!(
-                    "preparing  {}/{} files  {}",
-                    p.files_done,
-                    p.files_total,
-                    human_bytes(p.bytes_total)
-                ));
-            } else {
-                line.update(&format!(
-                    "{}  {}/{} files  {}  {}",
-                    percent(p.fraction()),
-                    p.files_done,
-                    p.files_total,
-                    human_bytes(p.bytes_done),
-                    human_rate(p.rate)
-                ));
-            }
+            line.borrow_mut().update(&format!(
+                "{}  {}/{} files  {}  {}",
+                percent(p.fraction()),
+                p.files_done,
+                p.files_total,
+                human_bytes(p.bytes_done),
+                human_rate(p.rate)
+            ));
         }
     };
 
-    let outcome = client.fetch_files(&urls, Some(&mut on_progress), None)?;
-    line.finish(&format!(
+    let outcome = client.fetch_files_with_prepare_progress(
+        &urls,
+        Some(&mut on_progress),
+        Some(&mut on_prepare),
+        None,
+    )?;
+    line.borrow_mut().finish(&format!(
         "downloaded {} files ({}), {} failed",
         outcome.ok_count(),
         human_bytes(meta.total_size),

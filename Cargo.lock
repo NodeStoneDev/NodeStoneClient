@@ -791,7 +791,7 @@ dependencies = [
 
 [[package]]
 name = "nodestone-cli"
-version = "0.5.0"
+version = "0.5.1-pre.1"
 dependencies = [
  "clap",
  "nodestone-core",
@@ -803,8 +803,8 @@ dependencies = [
 
 [[package]]
 name = "nodestone-core"
-version = "0.5.0"
-source = "git+https://github.com/NodeStoneDev/NodeStoneSDK.git?tag=native-v0.5.0#1591697d3ea7d8bfaa1028daed4388a3474256d1"
+version = "0.5.1-pre.1"
+source = "git+https://github.com/NodeStoneDev/NodeStoneSDK.git?tag=native-v0.5.1-pre.1#986aa43a4d43b076258dd9133f8fefc7053a0854"
 dependencies = [
  "base64 0.22.1",
  "blake2",
@@ -824,15 +824,15 @@ dependencies = [
 
 [[package]]
 name = "nodestone-engine"
-version = "0.5.0"
-source = "git+https://github.com/NodeStoneDev/NodeStoneSDK.git?tag=native-v0.5.0#1591697d3ea7d8bfaa1028daed4388a3474256d1"
+version = "0.5.1-pre.1"
+source = "git+https://github.com/NodeStoneDev/NodeStoneSDK.git?tag=native-v0.5.1-pre.1#986aa43a4d43b076258dd9133f8fefc7053a0854"
 dependencies = [
  "cc",
 ]
 
 [[package]]
 name = "nodestone-matrix"
-version = "0.5.0"
+version = "0.5.1-pre.1"
 dependencies = [
  "nodestone-core",
  "serde",

@@ -97,6 +97,9 @@ pub struct DownloadArgs {
     /// Write a JSON report of the download to this file.
     #[arg(long, value_name = "FILE")]
     pub report: Option<PathBuf>,
+    /// Concurrent web-seed connections (0 uses the SDK default of 32).
+    #[arg(long, value_name = "N")]
+    pub web_seed_connections: Option<i32>,
 }
 
 #[derive(Debug, Args)]
@@ -218,6 +221,10 @@ pub struct MatrixRunArgs {
     /// Restrict to these source filters (origin, mirror, both). Repeatable.
     #[arg(long, value_name = "FILTER")]
     pub sources: Vec<String>,
+
+    /// Restrict to these parallelism levels. Repeatable.
+    #[arg(long, value_name = "N")]
+    pub level: Vec<usize>,
 
     /// Measure at most this many files, spread across the torrent.
     #[arg(long, value_name = "N")]
