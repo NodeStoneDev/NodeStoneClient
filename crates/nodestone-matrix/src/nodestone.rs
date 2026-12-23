@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use nodestone_core::{CancelHandle, Client, Config, FileRequest, Options};
+use nodestone_core::{CancelHandle, Client, Config, FileRequest, Options, ProxyConfig};
 
 use crate::corpus::Corpus;
 use crate::diag::Diag;
@@ -40,6 +40,10 @@ pub struct NsSetup {
     /// reports `no progress` can be re-run with a longer window to tell a slow
     /// source apart from a dead one.
     pub stall_timeout_seconds: i32,
+    /// Trackers added to the SDK configuration (for private test swarms).
+    pub extra_trackers: Vec<String>,
+    /// Proxy configuration for the SDK's HTTP/tracker/peer connections.
+    pub proxy: ProxyConfig,
 }
 
 /// Translates the matrix filter into the client crate's equivalent.
@@ -90,6 +94,8 @@ pub fn run(
         max_web_seed_connections: setup.web_seeds as i32,
         source_filter: to_core_filter(setup.filter),
         stall_timeout_seconds: setup.stall_timeout_seconds,
+        extra_trackers: setup.extra_trackers.clone(),
+        proxy: setup.proxy.clone(),
         ..Options::default()
     };
 
