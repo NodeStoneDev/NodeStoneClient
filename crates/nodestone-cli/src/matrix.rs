@@ -22,11 +22,11 @@ use nodestone_matrix::report::Report;
 use nodestone_matrix::source::SourceFilter;
 use nodestone_matrix::{plain, Error, Result};
 
-use crate::cli::{MatrixArgs, MatrixCommand, MatrixFilesArgs, MatrixListArgs, MatrixRunArgs};
+use crate::cli::{Cli, MatrixArgs, MatrixCommand, MatrixFilesArgs, MatrixListArgs, MatrixRunArgs};
 
 /// Runs one `nodestone matrix` invocation. Returns the process exit code.
-pub fn run(args: &MatrixArgs) -> i32 {
-    match dispatch(args) {
+pub fn run(cli: &Cli, args: &MatrixArgs) -> i32 {
+    match dispatch(cli, args) {
         Ok(()) => 0,
         Err(error) => {
             eprintln!("error: {error}");
@@ -42,12 +42,12 @@ fn category(error: &Error) -> u8 {
     }
 }
 
-fn dispatch(args: &MatrixArgs) -> Result<()> {
+fn dispatch(cli: &Cli, args: &MatrixArgs) -> Result<()> {
     match &args.command {
         MatrixCommand::Info => cmd_info(args),
-        MatrixCommand::List(list_args) => cmd_list(args, list_args),
-        MatrixCommand::Files(files_args) => cmd_files(args, files_args),
-        MatrixCommand::Run(run_args) => cmd_run(args, run_args),
+        MatrixCommand::List(list_args) => cmd_list(cli, args, list_args),
+        MatrixCommand::Files(files_args) => cmd_files(cli, args, files_args),
+        MatrixCommand::Run(run_args) => cmd_run(cli, args, run_args),
     }
 }
 
@@ -66,8 +66,8 @@ fn cmd_info(args: &MatrixArgs) -> Result<()> {
     Ok(())
 }
 
-fn cmd_list(args: &MatrixArgs, list_args: &MatrixListArgs) -> Result<()> {
-    let client = open_client(args)?;
+fn cmd_list(cli: &Cli, args: &MatrixArgs, list_args: &MatrixListArgs) -> Result<()> {
+    let client = open_client(cli, args)?;
     let revision = client.refresh_manifest().map_err(sdk_error)?;
     let listings = client.list_torrents().map_err(sdk_error)?;
 
@@ -100,8 +100,8 @@ fn cmd_list(args: &MatrixArgs, list_args: &MatrixListArgs) -> Result<()> {
     Ok(())
 }
 
-fn cmd_files(args: &MatrixArgs, files_args: &MatrixFilesArgs) -> Result<()> {
-    let client = open_client(args)?;
+fn cmd_files(cli: &Cli, args: &MatrixArgs, files_args: &MatrixFilesArgs) -> Result<()> {
+    let client = open_client(cli, args)?;
     client.refresh_manifest().map_err(sdk_error)?;
     let listings = client.list_torrents().map_err(sdk_error)?;
     let hash = resolve_hash(&listings, &files_args.torrent)?;
@@ -161,11 +161,11 @@ fn cmd_files(args: &MatrixArgs, files_args: &MatrixFilesArgs) -> Result<()> {
     Ok(())
 }
 
-fn cmd_run(args: &MatrixArgs, run_args: &MatrixRunArgs) -> Result<()> {
+fn cmd_run(cli: &Cli, args: &MatrixArgs, run_args: &MatrixRunArgs) -> Result<()> {
     let work = &args.work_dir;
     std::fs::create_dir_all(work).map_err(|e| Error::io(work.display(), e))?;
 
-    let client = open_client(args)?;
+    let client = open_client(cli, args)?;
     client.refresh_manifest().map_err(sdk_error)?;
     let listings = client.list_torrents().map_err(sdk_error)?;
     let hash = resolve_hash(&listings, &run_args.torrent)?;
@@ -256,7 +256,15 @@ fn cmd_run(args: &MatrixArgs, run_args: &MatrixRunArgs) -> Result<()> {
             if cancel.load(Ordering::Relaxed) {
                 break;
             }
-            let outcome = run_cell(args, &corpus, &settings, *cell, round, Arc::clone(&cancel));
+            let outcome = run_cell(
+                cli,
+                args,
+                &corpus,
+                &settings,
+                *cell,
+                round,
+                Arc::clone(&cancel),
+            );
             if !args.json {
                 match outcome.mib_per_second() {
                     Some(speed) => println!(
@@ -302,6 +310,7 @@ fn cmd_run(args: &MatrixArgs, run_args: &MatrixRunArgs) -> Result<()> {
 }
 
 fn run_cell(
+    cli: &Cli,
     _args: &MatrixArgs,
     corpus: &Corpus,
     settings: &Settings,
@@ -342,12 +351,16 @@ fn run_cell(
         ),
         Engine::Nodestone => {
             let cache_dir = cell_dir.join("cache");
+            let mut proxy = nodestone_core::ProxyConfig::default();
+            crate::cli::apply_proxy_choice(&mut proxy, &cli.proxy, &cli.no_proxy);
             let setup = NsSetup {
                 cache_dir,
                 download_dir: download_dir.clone(),
                 web_seeds: cell.threads,
                 filter: cell.filter,
                 stall_timeout_seconds: settings.stall_timeout_seconds,
+                extra_trackers: cli.tracker.clone(),
+                proxy,
             };
             nodestone::run(
                 corpus,
@@ -382,13 +395,15 @@ fn run_cell(
     outcome
 }
 
-fn open_client(args: &MatrixArgs) -> Result<nodestone_core::Client> {
+fn open_client(cli: &Cli, args: &MatrixArgs) -> Result<nodestone_core::Client> {
     let cache = args.work_dir.join("sdk-cache");
     let downloads = args.work_dir.join("sdk-files");
     std::fs::create_dir_all(&cache).map_err(|e| Error::io(cache.display(), e))?;
     std::fs::create_dir_all(&downloads).map_err(|e| Error::io(downloads.display(), e))?;
-    nodestone_core::Client::open(nodestone_core::Config::minecraft(cache, downloads))
-        .map_err(sdk_error)
+    let mut config = nodestone_core::Config::minecraft(cache, downloads);
+    config.options.extra_trackers = cli.tracker.clone();
+    crate::cli::apply_proxy_choice(&mut config.options.proxy, &cli.proxy, &cli.no_proxy);
+    nodestone_core::Client::open(config).map_err(sdk_error)
 }
 
 fn sdk_error(error: nodestone_core::Error) -> Error {

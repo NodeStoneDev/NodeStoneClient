@@ -24,7 +24,7 @@ pub fn dispatch(cli: &Cli) -> Result<i32> {
         Command::Status(args) => cmd_status(cli, args),
         Command::Remove(args) => cmd_remove(cli, args),
         Command::Daemon(args) => cmd_daemon(cli, args),
-        Command::Matrix(args) => Ok(crate::matrix::run(args)),
+        Command::Matrix(args) => Ok(crate::matrix::run(cli, args)),
     }
 }
 
@@ -108,7 +108,7 @@ fn cmd_download(cli: &Cli, args: &DownloadArgs) -> Result<i32> {
             "{} — {} files, {} total ({})",
             meta.name,
             meta.real_file_count,
-            human_bytes(meta.total_size),
+            human_bytes(payload_bytes(&meta)),
             meta.delivery_kind.as_str()
         );
     }
@@ -167,7 +167,7 @@ fn cmd_download(cli: &Cli, args: &DownloadArgs) -> Result<i32> {
     line.borrow_mut().finish(&format!(
         "downloaded {} files ({}), {} failed",
         outcome.ok_count(),
-        human_bytes(meta.total_size),
+        human_bytes(payload_bytes(&meta)),
         outcome.failure_count()
     ));
 
@@ -185,70 +185,133 @@ fn cmd_download(cli: &Cli, args: &DownloadArgs) -> Result<i32> {
 }
 
 fn cmd_seed(cli: &Cli, args: &SeedArgs) -> Result<i32> {
-    let config = build_config(cli);
+    let mut config = build_config(cli);
+    // libtorrent cannot accept inbound TCP peers while peer connections are
+    // routed through a proxy. Seeding therefore defaults to direct mode unless
+    // the user explicitly asks for a proxy.
+    if cli.proxy.is_none() {
+        config.options.proxy.mode = nodestone_core::ProxyMode::Disabled;
+        config.options.proxy.url = None;
+        config.options.proxy.no_proxy = None;
+    }
+    // Several seed processes used to share one session.state; give each
+    // requested version its own session directory.
+    let seed_key = args
+        .hash
+        .as_deref()
+        .or(args.name.as_deref())
+        .unwrap_or("seed");
+    let seed_key: String = seed_key
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(48)
+        .collect();
+    config.options.session_state_path =
+        Some(state_path(cli).with_file_name(format!("session-{seed_key}")));
     let download_dir = config.download_dir.clone();
     let mut client = Client::open(config)?;
     if client.local_revision() < 0 {
         client.refresh_manifest()?;
     }
     let hash = resolve_hash(&mut client, args.name.as_deref(), args.hash.as_deref())?;
-    let delivery = client.get_torrent(&hash)?;
-    let meta = delivery.meta;
-
-    let torrent_file = meta.torrent_file.clone();
-    if !cli.quiet {
-        eprintln!("seeding {} from {}", meta.name, download_dir.display());
-    }
-    let seeded = client.seed_torrent(
-        &torrent_file,
-        Some(&download_dir.to_string_lossy().replace('\\', "/")),
-    )?;
-    if !cli.quiet {
-        eprintln!("seeding hash {seeded}");
-    }
-
-    // Persist intent so the daemon can restore it after restart.
+    let main_hash = hash.to_ascii_lowercase();
+    let hashes = vec![main_hash.clone()];
     let mut state = DaemonState::load(&state_path(cli)).unwrap_or_default();
-    state.upsert(SeedEntry {
-        torrenthash: seeded.clone(),
-        name: meta.name.clone(),
-        torrent_file,
-        content_path: download_dir.to_string_lossy().into_owned(),
-        added_unix: now_unix(),
-        enabled: true,
-    });
+    let mut seeded = Vec::new();
+    for hash in hashes {
+        let is_main = hash == main_hash;
+        let delivery = match client.get_torrent(&hash) {
+            Ok(delivery) => delivery,
+            Err(error) if !is_main => {
+                if !cli.quiet {
+                    eprintln!("skipping seed torrent {hash}: {error}");
+                }
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        let meta = delivery.meta;
+        let torrent_file = meta.torrent_file.clone();
+        if !cli.quiet {
+            eprintln!("seeding {} from {}", meta.name, download_dir.display());
+        }
+        let seed_hash = match client.seed_torrent(
+            &torrent_file,
+            Some(&download_dir.to_string_lossy().replace('\\', "/")),
+        ) {
+            Ok(seed_hash) => seed_hash,
+            Err(error) if !is_main => {
+                if !cli.quiet {
+                    eprintln!("skipping seed torrent {hash}: {error}");
+                }
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        if !cli.quiet {
+            eprintln!("seeding hash {seed_hash}");
+        }
+
+        // Persist intent so the daemon can restore it after restart.
+        state.upsert(SeedEntry {
+            torrenthash: seed_hash.clone(),
+            name: meta.name.clone(),
+            torrent_file,
+            content_path: download_dir.to_string_lossy().into_owned(),
+            added_unix: now_unix(),
+            enabled: true,
+        });
+        seeded.push((seed_hash, meta.name));
+    }
     let _ = state.save(&state_path(cli));
 
-    // Poll until the disk check completes and the seed reaches seeding (or
-    // timeout). libtorrent runs its own session thread; polling the status is
-    // enough and avoids blocking forever inside `service_seed`.
+    if seeded.is_empty() {
+        return Err(Error::local("no torrents were resolved for seeding"));
+    }
+
+    // Poll until every torrent's disk check completes and it reaches seeding
+    // (or timeout). libtorrent runs its own session thread; polling the status
+    // is enough and avoids blocking forever inside `service_seed`.
     let mut waited = 0i32;
+    let mut confirmed = BTreeSet::new();
     loop {
-        let status = client.seed_status_for(&seeded)?;
-        waited += 1000;
-        if !cli.quiet {
-            eprintln!(
-                "  {}  {} peers  up {}",
-                status.state.as_str(),
-                status.num_peers,
-                human_rate(status.upload_rate)
-            );
-        }
-        if status.state == SeedState::Seeding || status.state == SeedState::Finished {
+        let mut all_seeding = true;
+        for (seed_hash, name) in &seeded {
+            let status = client.seed_status_for(seed_hash)?;
             if !cli.quiet {
-                eprintln!("seeding confirmed ({} bytes verified)", status.total_done);
+                eprintln!(
+                    "  {}  {} peers  up {}",
+                    status.state.as_str(),
+                    status.num_peers,
+                    human_rate(status.upload_rate)
+                );
             }
-            if !args.watch {
-                return Ok(0);
+            if status.state == SeedState::Seeding || status.state == SeedState::Finished {
+                if confirmed.insert(seed_hash.clone()) && !cli.quiet {
+                    eprintln!(
+                        "seeding confirmed {} ({} bytes verified)",
+                        name, status.total_done
+                    );
+                }
+            } else {
+                all_seeding = false;
             }
         }
+        if all_seeding && !args.watch {
+            return Ok(0);
+        }
+        waited += 1000;
         if waited >= 120_000 && !args.watch {
             eprintln!("timed out waiting for seeding (state still not seeding)");
             return Ok(1);
         }
-        if args.watch {
-            std::thread::sleep(std::time::Duration::from_secs(1));
-        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
     }
 }
 
@@ -605,6 +668,12 @@ fn short_hash(hash: &str) -> String {
     }
 }
 
+/// Sum of real file sizes; BitTorrent padding files are not part of the
+/// download the user sees on disk.
+fn payload_bytes(meta: &nodestone_core::TorrentMeta) -> i64 {
+    meta.real_files().map(|file| file.size.max(0)).sum()
+}
+
 fn write_meta_report(path: &PathBuf, meta: &nodestone_core::TorrentMeta) -> Result<()> {
     let json = serde_json::to_string_pretty(meta)
         .map_err(|e| Error::local(format!("serialize meta: {e}")))?;
@@ -623,7 +692,8 @@ fn write_download_report(
         "torrent": {
             "hash": meta.torrenthash,
             "name": meta.name,
-            "total_size": meta.total_size,
+            "total_size": payload_bytes(meta),
+            "torrent_total_size": meta.total_size,
             "real_file_count": meta.real_file_count,
         },
         "ok": outcome.ok_count(),

@@ -2,6 +2,50 @@
 
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
+use std::str::FromStr;
+
+/// HTTP proxy selection for the SDK.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProxyChoice {
+    /// Follow proxy environment variables and the operating-system proxy.
+    Auto,
+    /// Never use a proxy (needed for direct peer-to-peer seeding).
+    Disabled,
+    /// Use exactly this `http://`, `socks5://` or `socks5h://` URL.
+    Explicit(String),
+}
+
+impl FromStr for ProxyChoice {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let value = value.trim();
+        match value.to_ascii_lowercase().as_str() {
+            "auto" => Ok(ProxyChoice::Auto),
+            "disabled" | "off" | "none" => Ok(ProxyChoice::Disabled),
+            _ if value.starts_with("http://")
+                || value.starts_with("socks5://")
+                || value.starts_with("socks5h://") =>
+            {
+                Ok(ProxyChoice::Explicit(value.to_string()))
+            }
+            _ => Err(
+                "proxy must be `auto`, `disabled`, or an http://, socks5:// or socks5h:// URL"
+                    .to_string(),
+            ),
+        }
+    }
+}
+
+impl std::fmt::Display for ProxyChoice {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ProxyChoice::Auto => formatter.write_str("auto"),
+            ProxyChoice::Disabled => formatter.write_str("disabled"),
+            ProxyChoice::Explicit(url) => formatter.write_str(url),
+        }
+    }
+}
 
 /// NodeStone client: download Minecraft, seed it, and keep it seeded.
 #[derive(Debug, Parser)]
@@ -26,6 +70,16 @@ pub struct Cli {
     /// Extra tracker URL to add to every torrent (repeatable).
     #[arg(long, global = true, value_name = "URL")]
     pub tracker: Vec<String>,
+
+    /// HTTP proxy selection: `auto` (default), `disabled`, or an http://,
+    /// socks5:// or socks5h:// URL. Seeding requires direct peer connections,
+    /// so `seed` defaults to `disabled` when this flag is omitted.
+    #[arg(long, global = true, value_name = "MODE|URL")]
+    pub proxy: Option<ProxyChoice>,
+
+    /// Comma-separated hosts that bypass an explicit `--proxy` URL.
+    #[arg(long, global = true, value_name = "LIST")]
+    pub no_proxy: Option<String>,
 
     /// Suppress non-essential output.
     #[arg(long, global = true, short = 'q')]
@@ -279,7 +333,34 @@ pub fn build_config(cli: &Cli) -> nodestone_core::Config {
     config.options.user_agent = Some(format!("nodestone-cli/{}", env!("CARGO_PKG_VERSION")));
     let state = state_path(cli).clone();
     config.options.session_state_path = Some(state.with_file_name("session"));
+    apply_proxy_choice(&mut config.options.proxy, &cli.proxy, &cli.no_proxy);
     config
+}
+
+/// Apply the CLI's proxy choice to an SDK proxy configuration.
+pub fn apply_proxy_choice(
+    proxy: &mut nodestone_core::ProxyConfig,
+    choice: &Option<ProxyChoice>,
+    no_proxy: &Option<String>,
+) {
+    match choice {
+        Some(ProxyChoice::Auto) => {
+            proxy.mode = nodestone_core::ProxyMode::Auto;
+            proxy.url = None;
+            proxy.no_proxy = None;
+        }
+        Some(ProxyChoice::Disabled) => {
+            proxy.mode = nodestone_core::ProxyMode::Disabled;
+            proxy.url = None;
+            proxy.no_proxy = None;
+        }
+        Some(ProxyChoice::Explicit(url)) => {
+            proxy.mode = nodestone_core::ProxyMode::Explicit;
+            proxy.url = Some(url.clone());
+            proxy.no_proxy = no_proxy.clone();
+        }
+        None => {}
+    }
 }
 
 /// Resolve the state file path.
@@ -506,5 +587,48 @@ mod tests {
         assert!(stall.contains("SDK's default (30)"), "{stall}");
         assert!(stall.contains("negative value disables"), "{stall}");
         assert!(!stall.contains("0 or negative disables"), "{stall}");
+    }
+
+    #[test]
+    fn proxy_choice_parses_auto_disabled_and_explicit_urls() {
+        assert_eq!("auto".parse::<ProxyChoice>().unwrap(), ProxyChoice::Auto);
+        assert_eq!(
+            "disabled".parse::<ProxyChoice>().unwrap(),
+            ProxyChoice::Disabled
+        );
+        assert_eq!("off".parse::<ProxyChoice>().unwrap(), ProxyChoice::Disabled);
+        assert_eq!(
+            "socks5h://127.0.0.1:1080".parse::<ProxyChoice>().unwrap(),
+            ProxyChoice::Explicit("socks5h://127.0.0.1:1080".to_string())
+        );
+        assert!("https://proxy.example".parse::<ProxyChoice>().is_err());
+        assert!("not-a-url".parse::<ProxyChoice>().is_err());
+    }
+
+    #[test]
+    fn proxy_flags_are_global_and_apply_to_sdk_options() {
+        let cli = parse(&[
+            "nodestone",
+            "--proxy",
+            "disabled",
+            "--tracker",
+            "http://tracker.invalid:6969/announce",
+            "seed",
+            "minecraft-1.21-full",
+        ]);
+        assert_eq!(cli.proxy, Some(ProxyChoice::Disabled));
+        assert_eq!(cli.tracker, ["http://tracker.invalid:6969/announce"]);
+
+        let mut proxy = nodestone_core::ProxyConfig::default();
+        apply_proxy_choice(&mut proxy, &cli.proxy, &cli.no_proxy);
+        assert_eq!(proxy.mode, nodestone_core::ProxyMode::Disabled);
+        assert_eq!(proxy.url, None);
+
+        let explicit = Some(ProxyChoice::Explicit("http://127.0.0.1:7897".to_string()));
+        let no_proxy = Some("localhost,127.0.0.1".to_string());
+        apply_proxy_choice(&mut proxy, &explicit, &no_proxy);
+        assert_eq!(proxy.mode, nodestone_core::ProxyMode::Explicit);
+        assert_eq!(proxy.url.as_deref(), Some("http://127.0.0.1:7897"));
+        assert_eq!(proxy.no_proxy.as_deref(), Some("localhost,127.0.0.1"));
     }
 }
