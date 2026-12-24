@@ -6,7 +6,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.5.1-pre.2"
+version = "0.5.1-pre.4"
 edition = "2021"
 rust-version = "1.89"
 license = "Apache-2.0"
@@ -18,7 +18,7 @@ nodestone-matrix = { path = "crates/nodestone-matrix" }
 
 # 0.5.0 Rust-core rewrite: consume the released SDK core. The matching SDK tag
 # also provides scripts/fetch-libtorrent.sh and the native engine C++ shim.
-nodestone-core = { git = "https://github.com/NodeStoneDev/NodeStoneSDK.git", rev = "fe78938b0ff9e4c279a01bb889d5aabab6817b46" }
+nodestone-core = { git = "https://github.com/NodeStoneDev/NodeStoneSDK.git", rev = "cae93a4fba4f3ed97f8a70d260c898cc8bd40774" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

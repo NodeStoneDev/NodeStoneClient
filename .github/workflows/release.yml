@@ -17,7 +17,7 @@ name: release
 # 0.5.0 "Rust core" packaging: the client no longer consumes 0.4's prebuilt
 # nodestone-native-* bundles. The SDK source is checked out beside the client
 # (NodeStoneSDK/) at the ref pinned by .github/native-tag (currently
-# `fe78938b0ff9e4c279a01bb889d5aabab6817b46`; workflow_dispatch may override it via `sdk_ref`), and
+# `cae93a4fba4f3ed97f8a70d260c898cc8bd40774`; workflow_dispatch may override it via `sdk_ref`), and
 # each job builds the pinned libtorrent fork as a shared library exactly the way
 # NodeStoneSDK's own ci.yml does. Each archive carries the binary, the
 # non-system runtime libraries copied beside it (libtorrent and its non-system
@@ -263,6 +263,14 @@ jobs:
           fi
           echo "=== run purely off the shipped \$ORIGIN rpath ==="
           ( unset LD_LIBRARY_PATH; export NODESTONE_DATA_DIR="$TMP/data"; cd "$DIR" && ./nodestone version )
+
+      - name: Upload Linux x64 test artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nodestone-linux-x64-test
+          path: |
+            client/dist/nodestone-*-linux-x64.tar.gz
+            client/dist/nodestone-*-linux-x64.tar.gz.sha256
 
       - name: Publish release
         if: github.repository == 'NodeStoneDev/NodeStoneClient' && steps.release.outputs.publish == 'true'
@@ -718,6 +726,14 @@ jobs:
           echo "=== extracted ==="; ls -la "$DIR"
           echo "=== run WITHOUT LT/UCrt64 on PATH (bundled DLLs beside exe only) ==="
           ( unset LD_LIBRARY_PATH; export NODESTONE_DATA_DIR="$TMP/data"; cd "$DIR" && PATH=/usr/bin:/bin ./nodestone.exe version )
+
+      - name: Upload Windows x64 test artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nodestone-windows-x64-test
+          path: |
+            client/dist/nodestone-*-windows-x64.zip
+            client/dist/nodestone-*-windows-x64.zip.sha256
 
       - name: Publish release
         if: github.repository == 'NodeStoneDev/NodeStoneClient' && steps.release.outputs.publish == 'true'
