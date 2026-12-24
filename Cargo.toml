@@ -18,7 +18,7 @@ nodestone-matrix = { path = "crates/nodestone-matrix" }
 
 # 0.5.0 Rust-core rewrite: consume the released SDK core. The matching SDK tag
 # also provides scripts/fetch-libtorrent.sh and the native engine C++ shim.
-nodestone-core = { git = "https://github.com/NodeStoneDev/NodeStoneSDK.git", rev = "cae93a4fba4f3ed97f8a70d260c898cc8bd40774" }
+nodestone-core = { git = "https://github.com/NodeStoneDev/NodeStoneSDK.git", rev = "59b9e1c0646c093d6dd49f7edae902bae4a1e310" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

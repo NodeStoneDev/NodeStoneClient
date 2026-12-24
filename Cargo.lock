@@ -832,7 +832,7 @@ dependencies = [
 [[package]]
 name = "nodestone-core"
 version = "0.5.1-pre.2"
-source = "git+https://github.com/NodeStoneDev/NodeStoneSDK.git?rev=cae93a4fba4f3ed97f8a70d260c898cc8bd40774#cae93a4fba4f3ed97f8a70d260c898cc8bd40774"
+source = "git+https://github.com/NodeStoneDev/NodeStoneSDK.git?rev=59b9e1c0646c093d6dd49f7edae902bae4a1e310#59b9e1c0646c093d6dd49f7edae902bae4a1e310"
 dependencies = [
  "base64 0.22.1",
  "blake2",
@@ -853,7 +853,7 @@ dependencies = [
 [[package]]
 name = "nodestone-engine"
 version = "0.5.1-pre.2"
-source = "git+https://github.com/NodeStoneDev/NodeStoneSDK.git?rev=cae93a4fba4f3ed97f8a70d260c898cc8bd40774#cae93a4fba4f3ed97f8a70d260c898cc8bd40774"
+source = "git+https://github.com/NodeStoneDev/NodeStoneSDK.git?rev=59b9e1c0646c093d6dd49f7edae902bae4a1e310#59b9e1c0646c093d6dd49f7edae902bae4a1e310"
 dependencies = [
  "cc",
 ]
