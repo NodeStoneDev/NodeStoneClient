@@ -3,7 +3,6 @@
 
 //! The cell deadline must hold even while bytes are still arriving.
 
-use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener};
 use std::path::PathBuf;
@@ -24,8 +23,10 @@ use nodestone_matrix::Error;
 /// plain engine can create it on Windows too; the port lives only in the
 /// mirror URL.
 fn corpus_for(addr: SocketAddr, size: i64) -> Corpus {
-    let mut mirrors = BTreeMap::new();
-    mirrors.insert("localhost".to_string(), vec![format!("http://{addr}")]);
+    use nodestone_core::protocol::mirrors::{UrlVars, WebSeedMirrorSource, WebSeedMirrors};
+    let mirrors = serde_json::json!({
+        "localhost": [ { "to": [format!("http://{addr}")] } ]
+    });
     Corpus {
         label: "local".to_string(),
         torrenthash: "0".repeat(64),
@@ -38,7 +39,11 @@ fn corpus_for(addr: SocketAddr, size: i64) -> Corpus {
         }],
         sources: SourceMap {
             schemes: vec!["http".to_string()],
-            mirrors,
+            mirror_sources: vec![WebSeedMirrorSource {
+                namespace: "minecraft".to_string(),
+                vars: UrlVars::new("http://127.0.0.1", "minecraft", 1),
+                mirrors: WebSeedMirrors::parse(Some(&mirrors)),
+            }],
         },
     }
 }

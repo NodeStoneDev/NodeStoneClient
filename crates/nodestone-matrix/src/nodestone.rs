@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use nodestone_core::{CancelHandle, Client, Config, FileRequest, Options, ProxyConfig};
+use nodestone_core::{CancelHandle, Client, Config, FileRequest, Options, Provider, ProxyConfig};
 
 use crate::corpus::Corpus;
 use crate::diag::Diag;
@@ -44,6 +44,8 @@ pub struct NsSetup {
     pub extra_trackers: Vec<String>,
     /// Proxy configuration for the SDK's HTTP/tracker/peer connections.
     pub proxy: ProxyConfig,
+    /// Manifest providers (one per namespace) the SDK client serves.
+    pub providers: Vec<Provider>,
 }
 
 /// Translates the matrix filter into the client crate's equivalent.
@@ -89,6 +91,7 @@ pub fn run(
         .map_err(|e| Error::io(setup.cache_dir.display(), e))?;
 
     let mut config = Config::minecraft(&setup.cache_dir, &setup.download_dir);
+    config.providers = setup.providers.clone();
     config.options = Options {
         enable_dht: Some(false),
         max_web_seed_connections: setup.web_seeds as i32,

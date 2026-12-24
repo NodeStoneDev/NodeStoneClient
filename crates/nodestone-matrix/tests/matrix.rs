@@ -6,10 +6,10 @@
 //! These run without a network or an SDK build: they cover the parts that
 //! decide *what* is measured, which is where a benchmark usually goes wrong.
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use nodestone_core::protocol::mirrors::{UrlVars, WebSeedMirrorSource, WebSeedMirrors};
 use nodestone_matrix::corpus::{Corpus, CorpusFile};
 use nodestone_matrix::matrix::{Cell, Engine, Matrix, RunOutcome, Settings};
 use nodestone_matrix::report::{human_bytes, human_rate, Report};
@@ -26,11 +26,6 @@ fn corpus_with(sizes: &[i64]) -> Corpus {
             orig_url: None,
         })
         .collect();
-    let mut mirrors = BTreeMap::new();
-    mirrors.insert(
-        "resources.download.minecraft.net".to_string(),
-        vec!["https://bmclapi2.bangbang93.com/assets".to_string()],
-    );
     Corpus {
         label: "test-full".into(),
         torrenthash: "a".repeat(64),
@@ -38,7 +33,15 @@ fn corpus_with(sizes: &[i64]) -> Corpus {
         files,
         sources: SourceMap {
             schemes: vec!["https".into()],
-            mirrors,
+            mirror_sources: vec![WebSeedMirrorSource {
+                namespace: "minecraft".into(),
+                vars: UrlVars::new("https://compass.nodest.one", "minecraft", 1),
+                mirrors: WebSeedMirrors::parse(Some(&serde_json::json!({
+                    "resources.download.minecraft.net": [
+                        { "to": ["https://bmclapi2.bangbang93.com/assets"] }
+                    ]
+                }))),
+            }],
         },
     }
 }

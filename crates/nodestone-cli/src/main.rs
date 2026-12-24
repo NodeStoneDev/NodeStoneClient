@@ -8,6 +8,7 @@ mod cli;
 mod commands;
 mod matrix;
 mod output;
+mod providers;
 mod state;
 
 fn main() {
