@@ -91,6 +91,8 @@ pub struct Settings {
     /// Payload-stall window for `ns` cells (0 = SDK default 30s, negative
     /// disables). Diagnostic only; the matrix never varies it between cells.
     pub stall_timeout_seconds: i32,
+    /// Manifest providers (one per namespace) the `ns` cells use.
+    pub providers: Vec<nodestone_core::Provider>,
 }
 
 impl Default for Settings {
@@ -103,6 +105,7 @@ impl Default for Settings {
             clean: true,
             diag: Arc::new(Diag::off()),
             stall_timeout_seconds: 0,
+            providers: Vec::new(),
         }
     }
 }

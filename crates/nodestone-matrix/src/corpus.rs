@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::source::{SourceFilter, SourceMap};
+use nodestone_core::protocol::mirrors::WebSeedMirrorSource;
 
 /// One file in the corpus.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -145,6 +146,13 @@ impl Corpus {
             files,
             sources,
         })
+    }
+
+    /// Replaces the mirror tables in the source map with the SDK's verified
+    /// manifest tables. Call after `Client::refresh_manifest`.
+    pub fn with_mirror_sources(mut self, mirror_sources: Vec<WebSeedMirrorSource>) -> Self {
+        self.sources = self.sources.with_mirror_sources(mirror_sources);
+        self
     }
 
     /// A short human summary, e.g. `487 files, 51.3 MiB`.

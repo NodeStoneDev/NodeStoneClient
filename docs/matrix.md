@@ -13,7 +13,7 @@ Tongstone 原仓库的矩阵功能已完整迁入本仓，原仓库保留为只�
 | --- | --- |
 | `nodestone matrix info` | 打印链接的 SDK / NCP / libtorrent 版本与解析出的 SDK 目录（排查问题的第一步） |
 | `nodestone matrix list [--long]` | 列出签名清单里的 torrent；`--long` 额外显示交付类型与大小 |
-| `nodestone matrix files <TORRENT> [--limit N]` | 展开某个 torrent 的真实文件，并显示各源覆盖情况（默认打印 20 个文件） |
+| `nodestone matrix files <TORRENT> [--limit N]` | 展开某个 torrent 的真实文件，列出每个文件的官方 URL 与已验证清单镜像 URL（默认打印 20 个文件） |
 | `nodestone matrix run [TORRENT] [选项]` | 运行吞吐矩阵 |
 
 `<TORRENT>` 可以是 64 位 info-hash、完整名称，或唯一前缀。
@@ -45,6 +45,15 @@ Tongstone 原仓库的矩阵功能已完整迁入本仓，原仓库保留为只�
 * `ns`：NodeStoneSDK 引擎，按 `Options.max_web_seed_connections` 与 `source_filter` 配置。
   `--stall-timeout` 透传到 SDK 的 `stall_timeout_seconds`。
 
+源映射按 NCP v0.12：`SourceMap` 只从 torrent 的 `info["ns-schemes"]` 读取 origin 的
+scheme（缺省等价于 `https`），不再读取 v0.11 的 `info["ns-mirrors"]`。镜像表来自
+SDK 验签后的 provider 清单：`matrix` 通过 `Client::web_seed_mirror_sources()` 取得
+`WebSeedMirrorSource` 列表，再对每个文件的 origin URL 调用
+`WebSeedMirrorSource::candidates()`，按 §3.5 的挂载规则（origin host + 归一化子路径、
+`${PROVIDER_URL}` / `${NAMESPACE}` / `${REVISION}` 展开）得到官方 URL 与镜像 URL。
+清单里的坏挂载只丢弃该镜像候选，不回退到 torrent 内的旧字段；origin WebSeed 本身由
+SDK 引擎处理。provider 列表与 CLI 共用 `--provider-config`（见 [providers.md](providers.md)）。
+
 默认矩阵是 `plain`（并发 1 / 32 / 64 / 128）与 `ns`（并发 3 / 32 / 64 / 128）分别跑
 `origin`、`mirror`、`both` 三种源过滤，共 24 个 cell。`mirror` 过滤下没有任何镜像覆盖的
 主机不计入失败，而是在报告里标为 `skipped`。
@@ -64,7 +73,7 @@ Tongstone 原仓库的矩阵功能已完整迁入本仓，原仓库保留为只�
 
 ## 依赖与构建
 
-`nodestone-matrix` 使用工作区里的 `nodestone-core`（固定到 NodeStoneSDK 的 tag，见
+`nodestone-matrix` 使用工作区里的 `nodestone-core`（固定到 NodeStoneSDK 的提交，见
 `Cargo.toml` 与 `.github/native-tag`）以及 `serde`、`serde_json`、`ureq`。不新增外部
 服务或私有依赖。
 

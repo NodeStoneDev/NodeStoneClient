@@ -9,7 +9,7 @@ name: ci
 # `NodeStoneSDK/` directory (next to this repo's `client/`), and builds the
 # pinned libtorrent shared library exactly the way the SDK's own ci.yml does.
 #
-# SDK_REF below pins the released SDK tag that matches Cargo.toml's
+# SDK_REF below pins the NodeStoneSDK commit that matches Cargo.toml's
 # nodestone-core dependency and provides scripts/fetch-libtorrent.sh. A
 # workflow_dispatch input `sdk_ref` can override it for pre-release testing.
 
@@ -21,7 +21,7 @@ on:
   workflow_dispatch:
     inputs:
       sdk_ref:
-        description: "NodeStoneSDK ref to build against (default: native-v0.5.1-pre.2)"
+        description: "NodeStoneSDK ref to build against (default: SDK main fe78938b0ff9e4c279a01bb889d5aabab6817b46)"
         required: false
         type: string
 
@@ -31,7 +31,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: "1"
-  SDK_REF: native-v0.5.1-pre.2
+  SDK_REF: fe78938b0ff9e4c279a01bb889d5aabab6817b46
 
 jobs:
   linux:

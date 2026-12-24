@@ -67,6 +67,19 @@ pub struct Cli {
     #[arg(long, global = true, value_name = "FILE")]
     pub state_file: Option<PathBuf>,
 
+    /// JSON file with the manifest providers to serve, one entry per
+    /// namespace (`minecraft`, `modloader_fabric`, `modloader_forge`,
+    /// `modloader_neoforge`). Defaults to <data-dir>/providers.json when that
+    /// file exists; otherwise the built-in official Minecraft provider is
+    /// used. See docs/providers.md.
+    #[arg(
+        long,
+        global = true,
+        value_name = "FILE",
+        env = "NODESTONE_PROVIDER_CONFIG"
+    )]
+    pub provider_config: Option<PathBuf>,
+
     /// Extra tracker URL to add to every torrent (repeatable).
     #[arg(long, global = true, value_name = "URL")]
     pub tracker: Vec<String>,
@@ -317,7 +330,7 @@ pub struct MatrixRunArgs {
 }
 
 /// Resolve CLI options into a concrete [`nodestone_core::Config`].
-pub fn build_config(cli: &Cli) -> nodestone_core::Config {
+pub fn build_config(cli: &Cli) -> nodestone_core::Result<nodestone_core::Config> {
     let data_dir = default_data_dir();
     let cache = cli
         .cache_dir
@@ -327,14 +340,38 @@ pub fn build_config(cli: &Cli) -> nodestone_core::Config {
         .download_dir
         .clone()
         .unwrap_or_else(|| data_dir.join("downloads"));
+    build_config_with_dirs(cli, cache, download)
+}
 
+/// Resolve CLI options into an SDK config with explicit cache and download
+/// directories. The provider list still comes from [`load_providers`].
+pub fn build_config_with_dirs(
+    cli: &Cli,
+    cache: PathBuf,
+    download: PathBuf,
+) -> nodestone_core::Result<nodestone_core::Config> {
     let mut config = nodestone_core::Config::minecraft(cache, download);
+    config.providers = load_providers(cli)?;
     config.options.extra_trackers = cli.tracker.clone();
     config.options.user_agent = Some(format!("nodestone-cli/{}", env!("CARGO_PKG_VERSION")));
     let state = state_path(cli).clone();
     config.options.session_state_path = Some(state.with_file_name("session"));
     apply_proxy_choice(&mut config.options.proxy, &cli.proxy, &cli.no_proxy);
-    config
+    Ok(config)
+}
+
+/// Resolve the provider list from `--provider-config` or the per-user
+/// `providers.json`, falling back to the built-in Minecraft provider.
+pub fn load_providers(cli: &Cli) -> nodestone_core::Result<Vec<nodestone_core::Provider>> {
+    if let Some(path) = &cli.provider_config {
+        return crate::providers::load_file(path);
+    }
+    let path = default_data_dir().join("providers.json");
+    if path.exists() {
+        crate::providers::load_file(&path)
+    } else {
+        Ok(crate::providers::default_providers())
+    }
 }
 
 /// Apply the CLI's proxy choice to an SDK proxy configuration.
@@ -630,5 +667,118 @@ mod tests {
         assert_eq!(proxy.mode, nodestone_core::ProxyMode::Explicit);
         assert_eq!(proxy.url.as_deref(), Some("http://127.0.0.1:7897"));
         assert_eq!(proxy.no_proxy.as_deref(), Some("localhost,127.0.0.1"));
+    }
+
+    #[test]
+    fn provider_config_flag_builds_a_multi_provider_client() {
+        let path = std::env::temp_dir().join(format!(
+            "nodestone-cli-providers-{}.json",
+            std::process::id()
+        ));
+        std::fs::write(
+            &path,
+            r#"{
+                "providers": [
+                    { "namespace": "minecraft", "urls": ["https://compass.nodest.one"] },
+                    {
+                        "namespace": "modloader_fabric",
+                        "urls": ["https://compass.nodest.one", "https://mirror.example/fabric"],
+                        "allow_legacy_signatures": true
+                    },
+                    { "namespace": "modloader_forge", "urls": ["https://compass.nodest.one"] },
+                    { "namespace": "modloader_neoforge", "urls": ["https://compass.nodest.one"] }
+                ]
+            }"#,
+        )
+        .unwrap();
+        let cli = parse(&[
+            "nodestone",
+            "--provider-config",
+            path.to_str().unwrap(),
+            "version",
+        ]);
+        assert_eq!(cli.provider_config.as_deref(), Some(path.as_path()));
+
+        let config = build_config_with_dirs(
+            &cli,
+            PathBuf::from("cache-dir"),
+            PathBuf::from("download-dir"),
+        )
+        .unwrap();
+        let namespaces: Vec<&str> = config
+            .providers
+            .iter()
+            .map(|p| p.namespace.as_str())
+            .collect();
+        assert_eq!(
+            namespaces,
+            [
+                "minecraft",
+                "modloader_fabric",
+                "modloader_forge",
+                "modloader_neoforge"
+            ]
+        );
+        assert_eq!(
+            config.providers[1].urls,
+            [
+                "https://compass.nodest.one",
+                "https://mirror.example/fabric"
+            ]
+        );
+        assert!(config.providers[1].allow_legacy_signatures);
+        assert!(!config.providers[0].allow_legacy_signatures);
+        assert_eq!(config.cache_dir, PathBuf::from("cache-dir"));
+        assert_eq!(config.download_dir, PathBuf::from("download-dir"));
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn default_config_is_the_official_minecraft_provider() {
+        let cli = parse(&["nodestone", "version"]);
+        assert!(cli.provider_config.is_none());
+        let config = build_config_with_dirs(
+            &cli,
+            PathBuf::from("cache-dir"),
+            PathBuf::from("download-dir"),
+        )
+        .unwrap();
+        assert_eq!(
+            config.providers,
+            vec![nodestone_core::Provider::minecraft()]
+        );
+    }
+
+    #[test]
+    fn invalid_provider_config_is_an_invalid_argument_error() {
+        let path = std::env::temp_dir().join(format!(
+            "nodestone-cli-bad-providers-{}.json",
+            std::process::id()
+        ));
+        std::fs::write(
+            &path,
+            r#"{"providers":[{"namespace":"modloader_quilt","urls":["https://compass.nodest.one"]}]}"#,
+        )
+        .unwrap();
+        let cli = parse(&[
+            "nodestone",
+            "--provider-config",
+            path.to_str().unwrap(),
+            "version",
+        ]);
+        let error = build_config_with_dirs(
+            &cli,
+            PathBuf::from("cache-dir"),
+            PathBuf::from("download-dir"),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, nodestone_core::ErrorCode::InvalidArgument);
+        assert!(
+            error.message.contains("modloader_quilt"),
+            "{}",
+            error.message
+        );
+        let _ = std::fs::remove_file(&path);
     }
 }

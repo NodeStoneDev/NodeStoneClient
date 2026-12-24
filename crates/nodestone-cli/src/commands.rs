@@ -29,7 +29,7 @@ pub fn dispatch(cli: &Cli) -> Result<i32> {
 }
 
 fn cmd_version(cli: &Cli) -> Result<i32> {
-    let config = build_config(cli);
+    let config = build_config(cli)?;
     println!("nodestone-cli {}", env!("CARGO_PKG_VERSION"));
     println!("sdk          {}", nodestone_core::sdk_version());
     println!("ncp          {}", nodestone_core::ncp_version());
@@ -37,11 +37,18 @@ fn cmd_version(cli: &Cli) -> Result<i32> {
     println!("cache dir    {}", config.cache_dir.display());
     println!("download dir {}", config.download_dir.display());
     println!("state file   {}", state_path(cli).display());
+    for provider in &config.providers {
+        println!(
+            "provider     {} ({})",
+            provider.namespace,
+            provider.urls.join(", ")
+        );
+    }
     Ok(0)
 }
 
 fn cmd_manifest(cli: &Cli, args: &ManifestArgs) -> Result<i32> {
-    let client = Client::open(build_config(cli))?;
+    let client = Client::open(build_config(cli)?)?;
     let rev = client.refresh_manifest()?;
     if args.revision_only {
         println!("{rev}");
@@ -53,7 +60,7 @@ fn cmd_manifest(cli: &Cli, args: &ManifestArgs) -> Result<i32> {
 }
 
 fn cmd_list(cli: &Cli, args: &ListArgs) -> Result<i32> {
-    let client = Client::open(build_config(cli))?;
+    let client = Client::open(build_config(cli)?)?;
     if client.local_revision() < 0 {
         client.refresh_manifest()?;
     }
@@ -87,7 +94,7 @@ fn cmd_list(cli: &Cli, args: &ListArgs) -> Result<i32> {
 }
 
 fn cmd_download(cli: &Cli, args: &DownloadArgs) -> Result<i32> {
-    let mut config = build_config(cli);
+    let mut config = build_config(cli)?;
     if let Some(connections) = args.web_seed_connections {
         config.options.max_web_seed_connections = connections;
     }
@@ -185,7 +192,7 @@ fn cmd_download(cli: &Cli, args: &DownloadArgs) -> Result<i32> {
 }
 
 fn cmd_seed(cli: &Cli, args: &SeedArgs) -> Result<i32> {
-    let mut config = build_config(cli);
+    let mut config = build_config(cli)?;
     // libtorrent cannot accept inbound TCP peers while peer connections are
     // routed through a proxy. Seeding therefore defaults to direct mode unless
     // the user explicitly asks for a proxy.
@@ -326,7 +333,7 @@ fn cmd_status(cli: &Cli, args: &StatusArgs) -> Result<i32> {
         }
         return Ok(0);
     }
-    let client = Client::open(build_config(cli))?;
+    let client = Client::open(build_config(cli)?)?;
 
     let mut rows = Vec::new();
     let mut json = Vec::new();
@@ -426,7 +433,7 @@ fn cmd_remove(cli: &Cli, args: &RemoveArgs) -> Result<i32> {
 }
 
 fn cmd_daemon(cli: &Cli, args: &DaemonArgs) -> Result<i32> {
-    let config = build_config(cli);
+    let config = build_config(cli)?;
     let download_dir = config.download_dir.clone();
     let mut client = Client::open(config)?;
 

@@ -121,7 +121,8 @@ fn cmd_files(cli: &Cli, args: &MatrixArgs, files_args: &MatrixFilesArgs) -> Resu
                 orig_url: f.orig_url.clone(),
             })
             .collect(),
-    )?;
+    )?
+    .with_mirror_sources(client.web_seed_mirror_sources());
 
     if args.json {
         println!(
@@ -133,8 +134,25 @@ fn cmd_files(cli: &Cli, args: &MatrixArgs, files_args: &MatrixFilesArgs) -> Resu
 
     println!("{} — {}", corpus.label, corpus.summary());
     println!("schemes: {}", corpus.sources.effective_schemes().join(", "));
-    for (host, prefixes) in &corpus.sources.mirrors {
-        println!("mirror  {host} <- {}", prefixes.join(", "));
+    for source in &corpus.sources.mirror_sources {
+        let hosts: Vec<&str> = source
+            .mirrors
+            .host_entries()
+            .map(|(host, _)| host)
+            .collect();
+        println!(
+            "mirror source  {} rev {}: {}",
+            source.vars.namespace(),
+            source.vars.revision(),
+            if hosts.is_empty() {
+                "(no usable mount)".to_string()
+            } else {
+                hosts.join(", ")
+            }
+        );
+    }
+    if corpus.sources.mirror_sources.is_empty() {
+        println!("mirror source  (none in the verified manifests)");
     }
     println!();
     for filter in SourceFilter::ALL {
@@ -147,13 +165,18 @@ fn cmd_files(cli: &Cli, args: &MatrixArgs, files_args: &MatrixFilesArgs) -> Resu
     }
     println!();
     for file in corpus.files.iter().take(files_args.limit) {
-        let mirror = corpus.sources.mirror_urls(&file.rel_path);
-        println!(
-            "{:>10}  {:<60} {}",
-            file.size,
-            truncate(&file.rel_path, 60),
-            if mirror.is_empty() { "-" } else { "mirrored" }
-        );
+        println!("{:>10}  {}", file.size, truncate(&file.rel_path, 60));
+        let origins = corpus.sources.origin_urls(&file.rel_path);
+        let mirrors = corpus.sources.mirror_urls(&file.rel_path);
+        if origins.is_empty() && mirrors.is_empty() {
+            println!("            (no source URL)");
+        }
+        for origin in origins {
+            println!("            origin  {origin}");
+        }
+        for mirror in mirrors {
+            println!("            mirror  {mirror}");
+        }
     }
     if corpus.files.len() > files_args.limit {
         println!("... {} more", corpus.files.len() - files_args.limit);
@@ -185,7 +208,8 @@ fn cmd_run(cli: &Cli, args: &MatrixArgs, run_args: &MatrixRunArgs) -> Result<()>
                 orig_url: f.orig_url.clone(),
             })
             .collect(),
-    )?;
+    )?
+    .with_mirror_sources(client.web_seed_mirror_sources());
     let corpus = full.sample(run_args.max_files, run_args.max_bytes);
     if corpus.is_empty() {
         return Err(Error::Usage("the sampled corpus is empty".into()));
@@ -201,6 +225,7 @@ fn cmd_run(cli: &Cli, args: &MatrixArgs, run_args: &MatrixRunArgs) -> Result<()>
         stall_timeout_seconds: run_args
             .stall_timeout
             .map_or(0, |v| v.clamp(i32::MIN as i64, i32::MAX as i64) as i32),
+        providers: client.providers(),
     };
 
     let engines: Vec<Engine> = run_args
@@ -361,6 +386,7 @@ fn run_cell(
                 stall_timeout_seconds: settings.stall_timeout_seconds,
                 extra_trackers: cli.tracker.clone(),
                 proxy,
+                providers: settings.providers.clone(),
             };
             nodestone::run(
                 corpus,
@@ -401,6 +427,7 @@ fn open_client(cli: &Cli, args: &MatrixArgs) -> Result<nodestone_core::Client> {
     std::fs::create_dir_all(&cache).map_err(|e| Error::io(cache.display(), e))?;
     std::fs::create_dir_all(&downloads).map_err(|e| Error::io(downloads.display(), e))?;
     let mut config = nodestone_core::Config::minecraft(cache, downloads);
+    config.providers = crate::cli::load_providers(cli).map_err(sdk_error)?;
     config.options.extra_trackers = cli.tracker.clone();
     crate::cli::apply_proxy_choice(&mut config.options.proxy, &cli.proxy, &cli.no_proxy);
     nodestone_core::Client::open(config).map_err(sdk_error)
