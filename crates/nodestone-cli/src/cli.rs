@@ -15,6 +15,19 @@ pub enum ProxyChoice {
     Explicit(String),
 }
 
+/// Boolean command-line switch with an explicit `on`/`off` spelling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum Toggle {
+    On,
+    Off,
+}
+
+impl Toggle {
+    pub fn enabled(self) -> bool {
+        matches!(self, Toggle::On)
+    }
+}
+
 impl FromStr for ProxyChoice {
     type Err = String;
 
@@ -128,6 +141,9 @@ pub enum Command {
     /// Run the long-lived seeder daemon (auto-download + seed the latest version).
     Daemon(DaemonArgs),
 
+    /// Persistent logging settings and offline diagnostics-log inspection.
+    Log(LogArgs),
+
     /// Benchmark download throughput across engines and source filters.
     Matrix(MatrixArgs),
 }
@@ -167,6 +183,42 @@ pub struct DownloadArgs {
     /// Concurrent web-seed connections (0 uses the SDK default of 64).
     #[arg(long, value_name = "N")]
     pub web_seed_connections: Option<i32>,
+    /// Allow BitTorrent peer traffic (default: on).
+    #[arg(long, value_enum, value_name = "on|off")]
+    pub peers: Option<Toggle>,
+    /// Allow web-seed downloads (default: on).
+    #[arg(long, value_enum, value_name = "on|off")]
+    pub web_seeds: Option<Toggle>,
+    /// Enable diagnostics logging for this run. Without a value, write under
+    /// <data-dir>/logs/. Use `--log=FILE` to choose the file.
+    #[arg(long, num_args = 0..=1, require_equals = true, value_name = "FILE")]
+    pub log: Option<Option<PathBuf>>,
+}
+
+#[derive(Debug, Args)]
+pub struct LogArgs {
+    #[command(subcommand)]
+    pub command: LogCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum LogCommand {
+    /// Enable diagnostics logging for every download and matrix run.
+    On,
+    /// Disable persistent diagnostics logging.
+    Off,
+    /// Summarize a diagnostics log file offline.
+    Inspect(LogInspectArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct LogInspectArgs {
+    /// Path to an .nslog.gz file.
+    #[arg(value_name = "FILE")]
+    pub file: PathBuf,
+    /// Print the inspection as JSON.
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Debug, Args)]
@@ -327,19 +379,30 @@ pub struct MatrixRunArgs {
     /// SDK's default (30), a negative value disables the check.
     #[arg(long, allow_hyphen_values = true, value_name = "SECONDS")]
     pub stall_timeout: Option<i64>,
+
+    /// Allow BitTorrent peer traffic for `ns` cells (default: on). Plain HTTP
+    /// cells are unaffected.
+    #[arg(long, value_enum, value_name = "on|off")]
+    pub peers: Option<Toggle>,
+
+    /// Allow web-seed downloads (default: on). `off` excludes plain HTTP cells.
+    #[arg(long, value_enum, value_name = "on|off")]
+    pub web_seeds: Option<Toggle>,
+
+    /// Enable diagnostics logging for this run. Without a value, write under
+    /// <data-dir>/logs/. Use `--log=FILE` to choose the file.
+    #[arg(long, num_args = 0..=1, require_equals = true, value_name = "FILE")]
+    pub log: Option<Option<PathBuf>>,
 }
 
 /// Resolve CLI options into a concrete [`nodestone_core::Config`].
 pub fn build_config(cli: &Cli) -> nodestone_core::Result<nodestone_core::Config> {
-    let data_dir = default_data_dir();
-    let cache = cli
-        .cache_dir
-        .clone()
-        .unwrap_or_else(|| data_dir.join("cache"));
+    let root = data_dir();
+    let cache = cli.cache_dir.clone().unwrap_or_else(|| root.join("cache"));
     let download = cli
         .download_dir
         .clone()
-        .unwrap_or_else(|| data_dir.join("downloads"));
+        .unwrap_or_else(|| root.join("downloads"));
     build_config_with_dirs(cli, cache, download)
 }
 
@@ -366,7 +429,7 @@ pub fn load_providers(cli: &Cli) -> nodestone_core::Result<Vec<nodestone_core::P
     if let Some(path) = &cli.provider_config {
         return crate::providers::load_file(path);
     }
-    let path = default_data_dir().join("providers.json");
+    let path = data_dir().join("providers.json");
     if path.exists() {
         crate::providers::load_file(&path)
     } else {
@@ -404,11 +467,11 @@ pub fn apply_proxy_choice(
 pub fn state_path(cli: &Cli) -> PathBuf {
     cli.state_file
         .clone()
-        .unwrap_or_else(|| default_data_dir().join("state.json"))
+        .unwrap_or_else(|| data_dir().join("state.json"))
 }
 
 /// Best-effort per-user data directory.
-fn default_data_dir() -> PathBuf {
+pub fn data_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("NODESTONE_DATA_DIR") {
         return PathBuf::from(dir);
     }
@@ -596,6 +659,61 @@ mod tests {
         match args.command {
             MatrixCommand::Run(run) => assert_eq!(run.stall_timeout, Some(0)),
             other => panic!("expected run, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn download_accepts_source_switches_and_both_log_forms() {
+        let args = parse(&[
+            "nodestone",
+            "download",
+            "minecraft-1.21-full",
+            "--peers",
+            "off",
+            "--web-seeds",
+            "off",
+            "--log",
+        ]);
+        match args.command {
+            Command::Download(download) => {
+                assert_eq!(download.peers, Some(Toggle::Off));
+                assert_eq!(download.web_seeds, Some(Toggle::Off));
+                assert_eq!(download.log, Some(None));
+            }
+            other => panic!("expected download, got {other:?}"),
+        }
+
+        let args = parse(&[
+            "nodestone",
+            "download",
+            "minecraft-1.21-full",
+            "--log=run.nslog.gz",
+        ]);
+        match args.command {
+            Command::Download(download) => {
+                assert_eq!(download.log, Some(Some(PathBuf::from("run.nslog.gz"))));
+            }
+            other => panic!("expected download, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn log_commands_parse_on_off_and_inspect() {
+        for argv in [
+            vec!["nodestone", "log", "on"],
+            vec!["nodestone", "log", "off"],
+        ] {
+            assert!(matches!(parse(&argv).command, Command::Log(_)));
+        }
+        match parse(&["nodestone", "log", "inspect", "x.nslog.gz", "--json"]).command {
+            Command::Log(log) => match log.command {
+                LogCommand::Inspect(inspect) => {
+                    assert_eq!(inspect.file, PathBuf::from("x.nslog.gz"));
+                    assert!(inspect.json);
+                }
+                other => panic!("expected inspect, got {other:?}"),
+            },
+            other => panic!("expected log, got {other:?}"),
         }
     }
 

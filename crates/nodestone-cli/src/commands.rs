@@ -3,13 +3,19 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
-use nodestone_core::{Client, Error, Result, SeedState, TorrentListing};
+use nodestone_core::{
+    BatchItem, Client, DiagnosticEvent, Error, LogEvent, Result, SeedState, TorrentListing,
+};
+use serde_json::{json, Value};
 
 use crate::cli::{
     build_config, state_path, Cli, Command, DaemonArgs, DownloadArgs, ListArgs, ManifestArgs,
-    RemoveArgs, SeedArgs, StatusArgs,
+    RemoveArgs, SeedArgs, StatusArgs, Toggle,
 };
+use crate::logging::{self, LogSession};
 use crate::output::{self, human_bytes, human_rate, percent, ProgressLine};
 use crate::state::{now_unix, DaemonState, SeedEntry};
 
@@ -24,6 +30,7 @@ pub fn dispatch(cli: &Cli) -> Result<i32> {
         Command::Status(args) => cmd_status(cli, args),
         Command::Remove(args) => cmd_remove(cli, args),
         Command::Daemon(args) => cmd_daemon(cli, args),
+        Command::Log(args) => crate::logging::run_log(args),
         Command::Matrix(args) => Ok(crate::matrix::run(cli, args)),
     }
 }
@@ -94,16 +101,76 @@ fn cmd_list(cli: &Cli, args: &ListArgs) -> Result<i32> {
 }
 
 fn cmd_download(cli: &Cli, args: &DownloadArgs) -> Result<i32> {
+    let mut session = LogSession::start(&args.log, "download", logging::download_meta(cli, args))?;
+    let result = cmd_download_inner(cli, args, &session);
+    match &result {
+        Ok(code) => session.finish(*code, None),
+        Err(error) => session.finish(1, Some(&error.to_string())),
+    }
+    result
+}
+
+fn cmd_download_inner(cli: &Cli, args: &DownloadArgs, log: &LogSession) -> Result<i32> {
     let mut config = build_config(cli)?;
     if let Some(connections) = args.web_seed_connections {
         config.options.max_web_seed_connections = connections;
     }
-    let mut client = Client::open(config)?;
+    config.options.enable_peers = args.peers.map(Toggle::enabled).unwrap_or(true);
+    config.options.enable_web_seeds = args.web_seeds.map(Toggle::enabled).unwrap_or(true);
+    let logging = log.is_logging();
+    if logging {
+        log.event(
+            "client",
+            "options",
+            json!({
+                "max_web_seed_connections": config.options.max_web_seed_connections,
+                "download_rate_limit": config.options.download_rate_limit,
+                "enable_peers": config.options.enable_peers,
+                "enable_web_seeds": config.options.enable_web_seeds,
+                "source_filter": config.options.source_filter.label(),
+                "cache_dir": config.cache_dir,
+                "download_dir": config.download_dir,
+                "session_state_path": config.options.session_state_path,
+                "proxy_mode": format!("{:?}", config.options.proxy.mode),
+            }),
+        );
+    }
+    let client = Arc::new(Client::open(config)?);
+    if logging {
+        client.set_engine_diagnostics(true)?;
+    }
+    if let Some(recorder) = log.recorder() {
+        let log_recorder = recorder.clone();
+        client.set_log_sink(Some(Arc::new(move |event: LogEvent| {
+            log_recorder.event(
+                "sdk",
+                "log",
+                json!({"level": event.level, "message": event.message}),
+            );
+        })));
+        let event_recorder = recorder.clone();
+        client.set_diagnostic_sink(Some(Arc::new(move |event: DiagnosticEvent| {
+            event_recorder.event("sdk", &event.name, event.detail);
+        })));
+    }
     if client.local_revision() < 0 {
+        if logging {
+            log.event("client", "manifest_refresh_start", json!({}));
+        }
         client.refresh_manifest()?;
+        if logging {
+            log.event(
+                "client",
+                "manifest_refresh_end",
+                json!({"revision": client.local_revision()}),
+            );
+        }
     }
 
-    let hash = resolve_hash(&mut client, args.name.as_deref(), args.hash.as_deref())?;
+    let hash = resolve_hash(&client, args.name.as_deref(), args.hash.as_deref())?;
+    if logging {
+        log.event("download", "torrent_selected", json!({"hash": hash}));
+    }
     if !cli.quiet {
         eprintln!("resolving {hash} ...");
     }
@@ -123,6 +190,9 @@ fn cmd_download(cli: &Cli, args: &DownloadArgs) -> Result<i32> {
         if let Some(report) = &args.report {
             write_meta_report(report, &meta)?;
         }
+        if logging {
+            log.event("download", "meta_only_done", json!({"torrent": meta.name}));
+        }
         return Ok(0);
     }
 
@@ -133,36 +203,135 @@ fn cmd_download(cli: &Cli, args: &DownloadArgs) -> Result<i32> {
         .filter_map(|f| f.orig_url.clone())
         .collect();
     if urls.is_empty() {
+        if logging {
+            log.event(
+                "download",
+                "error",
+                json!({"message": "torrent has no resolvable origin URLs"}),
+            );
+        }
         return Err(Error::local("torrent has no resolvable origin URLs"));
     }
+    if logging {
+        log.event(
+            "download",
+            "meta",
+            json!({
+                "name": meta.name,
+                "torrenthash": meta.torrenthash,
+                "real_file_count": meta.real_file_count,
+                "payload_bytes": payload_bytes(&meta),
+                "delivery_kind": meta.delivery_kind.as_str(),
+                "url_count": urls.len(),
+                "urls": urls.iter().map(|url| redact_url(url)).collect::<Vec<_>>(),
+            }),
+        );
+    }
 
-    let line = RefCell::new(ProgressLine::new());
-    let mut on_prepare = |p: nodestone_core::Progress| {
-        line.borrow_mut().update(&format!(
-            "preparing  {}/{} files  {}",
-            p.files_done,
-            p.files_total,
-            human_bytes(p.bytes_total)
-        ));
+    let state = Arc::new(Mutex::new(json!({"phase": "preparing"})));
+    let line = Rc::new(RefCell::new(ProgressLine::new()));
+    let mut on_prepare = {
+        let state = Arc::clone(&state);
+        let line = Rc::clone(&line);
+        move |p: nodestone_core::Progress| {
+            if logging {
+                if let Ok(mut current) = state.lock() {
+                    *current = progress_snapshot(&p, "preparing");
+                }
+            }
+            line.borrow_mut().update(&format!(
+                "preparing  {}/{} files  {}",
+                p.files_done,
+                p.files_total,
+                human_bytes(p.bytes_total)
+            ));
+        }
     };
     let mut last_pct = -1i64;
     let mut last_files_done = -1i32;
     let mut last_bytes_total = -1i64;
-    let mut on_progress = |p: nodestone_core::Progress| {
-        let pct = (p.fraction() * 100.0) as i64;
-        if pct != last_pct || p.files_done != last_files_done || p.bytes_total != last_bytes_total {
-            last_pct = pct;
-            last_files_done = p.files_done;
-            last_bytes_total = p.bytes_total;
-            line.borrow_mut().update(&format!(
-                "{}  {}/{} files  {}  {}",
-                percent(p.fraction()),
-                p.files_done,
-                p.files_total,
-                human_bytes(p.bytes_done),
-                human_rate(p.rate)
-            ));
+    let mut on_progress = {
+        let state = Arc::clone(&state);
+        let line = Rc::clone(&line);
+        move |p: nodestone_core::Progress| {
+            if logging {
+                if let Ok(mut current) = state.lock() {
+                    *current = progress_snapshot(&p, "downloading");
+                }
+            }
+            let pct = (p.fraction() * 100.0) as i64;
+            if pct != last_pct
+                || p.files_done != last_files_done
+                || p.bytes_total != last_bytes_total
+            {
+                last_pct = pct;
+                last_files_done = p.files_done;
+                last_bytes_total = p.bytes_total;
+                line.borrow_mut().update(&format!(
+                    "{}  {}/{} files  {}  {}",
+                    percent(p.fraction()),
+                    p.files_done,
+                    p.files_total,
+                    human_bytes(p.bytes_done),
+                    human_rate(p.rate)
+                ));
+            }
         }
+    };
+
+    let sampler = if let Some(recorder) = log.recorder() {
+        let recorder = recorder.clone();
+        let client_for_detail = Arc::clone(&client);
+        let client_for_events = Arc::clone(&client);
+        let recorder_for_events = recorder.clone();
+        let totals_state = Arc::clone(&state);
+        let detail_state = Arc::clone(&state);
+        Some(
+            recorder
+                .start_sampler(
+                    json!({"command": "download"}),
+                    move || {
+                        if let Ok(events) = client_for_events.take_engine_diagnostics_events() {
+                            for event in events {
+                                let name = event
+                                    .get("type")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("alert")
+                                    .to_owned();
+                                recorder_for_events.event("engine", &name, event);
+                            }
+                        }
+                        totals_state
+                            .lock()
+                            .map(|value| value.clone())
+                            .unwrap_or(Value::Null)
+                    },
+                    move || {
+                        let progress = detail_state
+                            .lock()
+                            .map(|value| value.clone())
+                            .unwrap_or(Value::Null);
+                        let active_http = client_for_detail.active_http_requests();
+                        match client_for_detail.live_diagnostics() {
+                            Ok(engine) => json!({
+                                "progress": progress,
+                                "active_http": active_http,
+                                "engine": engine,
+                            }),
+                            Err(error) => {
+                                json!({
+                                    "progress": progress,
+                                    "active_http": active_http,
+                                    "engine_error": error.to_string(),
+                                })
+                            }
+                        }
+                    },
+                )
+                .map_err(|error| Error::local(format!("start diagnostics sampler: {error}")))?,
+        )
+    } else {
+        None
     };
 
     let outcome = client.fetch_files_with_prepare_progress(
@@ -171,12 +340,65 @@ fn cmd_download(cli: &Cli, args: &DownloadArgs) -> Result<i32> {
         Some(&mut on_prepare),
         None,
     )?;
+    if let Some(sampler) = sampler {
+        sampler.stop();
+    }
     line.borrow_mut().finish(&format!(
         "downloaded {} files ({}), {} failed",
         outcome.ok_count(),
         human_bytes(payload_bytes(&meta)),
         outcome.failure_count()
     ));
+
+    if logging {
+        if let Ok(mut current) = state.lock() {
+            *current = json!({
+                "phase": "finished",
+                "files_ok": outcome.ok_count(),
+                "files_failed": outcome.failure_count(),
+                "files_verified": outcome.files_verified,
+                "files_unverifiable": outcome.files_unverifiable,
+            });
+        }
+        for item in &outcome.results {
+            match item {
+                BatchItem::File(file) => log.event(
+                    "download",
+                    "file",
+                    json!({
+                        "outcome": "ok",
+                        "nsfid": file.nsfid,
+                        "local_path": file.local_path,
+                        "orig_url": file.orig_url.as_deref().map(redact_url),
+                        "torrenthash": file.torrenthash,
+                    }),
+                ),
+                BatchItem::Failure(failure) => log.event(
+                    "download",
+                    "file",
+                    json!({
+                        "outcome": "failed",
+                        "input": redact_maybe_url(&failure.input),
+                        "nsfid_or_url": redact_maybe_url(&failure.nsfid_or_url),
+                        "code": failure.code,
+                        "code_name": failure.code_name,
+                        "message": failure.message,
+                        "phase": failure.phase,
+                    }),
+                ),
+            }
+        }
+        log.event(
+            "download",
+            "complete",
+            json!({
+                "ok": outcome.ok_count(),
+                "failed": outcome.failure_count(),
+                "files_verified": outcome.files_verified,
+                "files_unverifiable": outcome.files_unverifiable,
+            }),
+        );
+    }
 
     if let Some(report) = &args.report {
         write_download_report(report, &meta, &outcome)?;
@@ -189,6 +411,49 @@ fn cmd_download(cli: &Cli, args: &DownloadArgs) -> Result<i32> {
         }
         Ok(1)
     }
+}
+
+fn redact_maybe_url(value: &str) -> String {
+    if value.contains("://") {
+        redact_url(value)
+    } else {
+        value.to_string()
+    }
+}
+
+/// Keeps scheme, host and path for diagnostics while dropping userinfo, query
+/// strings and fragments that may carry signed-URL credentials.
+fn redact_url(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.split(['?', '#']).next().unwrap_or(url).to_string();
+    };
+    let rest = rest.split(['?', '#']).next().unwrap_or(rest);
+    match rest.split_once('/') {
+        Some((authority, path)) => format!(
+            "{scheme}://{authority}/{path}",
+            authority = authority.rsplit('@').next().unwrap_or(authority)
+        ),
+        None => format!("{scheme}://{}", rest.rsplit('@').next().unwrap_or(rest)),
+    }
+}
+
+fn progress_snapshot(p: &nodestone_core::Progress, phase: &str) -> Value {
+    json!({
+        "phase": phase,
+        "files_done": p.files_done,
+        "files_total": p.files_total,
+        "bytes_done": p.bytes_done,
+        "bytes_total": p.bytes_total,
+        "fraction": p.fraction(),
+        "rate": p.rate,
+        "upload_rate": p.upload_rate,
+        "download_rate": p.download_rate,
+        "num_peers": p.num_peers,
+        "num_seeds": p.num_seeds,
+        "torrent_count": p.torrent_count,
+        "total_upload": p.total_upload,
+        "total_download": p.total_download,
+    })
 }
 
 fn cmd_seed(cli: &Cli, args: &SeedArgs) -> Result<i32> {
@@ -222,11 +487,11 @@ fn cmd_seed(cli: &Cli, args: &SeedArgs) -> Result<i32> {
     config.options.session_state_path =
         Some(state_path(cli).with_file_name(format!("session-{seed_key}")));
     let download_dir = config.download_dir.clone();
-    let mut client = Client::open(config)?;
+    let client = Client::open(config)?;
     if client.local_revision() < 0 {
         client.refresh_manifest()?;
     }
-    let hash = resolve_hash(&mut client, args.name.as_deref(), args.hash.as_deref())?;
+    let hash = resolve_hash(&client, args.name.as_deref(), args.hash.as_deref())?;
     let main_hash = hash.to_ascii_lowercase();
     let hashes = vec![main_hash.clone()];
     let mut state = DaemonState::load(&state_path(cli)).unwrap_or_default();
@@ -635,7 +900,7 @@ fn select_targets<'a>(
     fulls.pop().into_iter().collect()
 }
 
-fn resolve_hash(client: &mut Client, name: Option<&str>, hash: Option<&str>) -> Result<String> {
+fn resolve_hash(client: &Client, name: Option<&str>, hash: Option<&str>) -> Result<String> {
     if let Some(h) = hash {
         return Ok(h.to_string());
     }

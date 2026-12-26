@@ -33,6 +33,9 @@ Tongstone 原仓库的矩阵功能已完整迁入本仓，原仓库保留为只�
 | `--dry-run` | 关闭 | 只打印会运行的 cell id 后退出 |
 | `-v` / `-vv` | 无 | `-v` 显示失败原因与 SDK 自身日志，`-vv` 再显示每次 URL 尝试 |
 | `--stall-timeout <SECONDS>` | 未设 | 仅 `ns` cell 的负载停滞窗口；未设或 `0` 使用 SDK 默认值 30，**负值禁用该检查** |
+| `--peers <on\|off>` | `on` | 仅 `ns` cell 的 BitTorrent peer 开关；plain cell 不受影响 |
+| `--web-seeds <on\|off>` | `on` | web seed 开关；`off` 时不运行 plain HTTP cell |
+| `--log[=<FILE>]` | 关闭 | 为整个 matrix 运行写一个诊断日志；不带值时写入数据目录 `logs/` |
 
 `--work-dir`（环境变量 `NODESTONE_MATRIX_WORK`，默认 `nodestone-matrix-work`）指定缓存、下载与
 报告目录；`--json` 输出机器可读 JSON。两个选项对 `matrix` 的所有子命令生效，可以写在子命令
@@ -56,7 +59,26 @@ SDK 引擎处理。provider 列表与 CLI 共用 `--provider-config`（见 [prov
 
 默认矩阵是 `plain`（并发 1 / 32 / 64 / 128）与 `ns`（并发 3 / 32 / 64 / 128）分别跑
 `origin`、`mirror`、`both` 三种源过滤，共 24 个 cell。`mirror` 过滤下没有任何镜像覆盖的
-主机不计入失败，而是在报告里标为 `skipped`。
+主机不计入失败，而是在报告里标为 `skipped`。SDK 默认并发为 64；矩阵中的 `3` 是低并发对照档，
+不是 SDK 默认值。`--peers` / `--web-seeds` 与 `--log` 对每个 cell 生效，并记录在 cell 事件与
+日志头部；`--log` 整个矩阵只生成一个文件。
+
+## 诊断日志
+
+`nodestone log on|off` 持久开关日志，设置在数据目录的 `settings.json`；`--log` 只对当前
+`matrix run` 生效并覆盖持久开关。日志是 gzip NDJSON（`.nslog.gz`），每条记录带单调序号与
+毫秒时间戳，文件开头为 `header`，结尾为 `footer`。运行中的 cell 事件、20 Hz 总量采样与
+10 Hz 引擎明细采样穿插写入，所有 cell 共用该文件，并通过 `cell` 字段区分。
+
+引擎明细包含每个 torrent 的状态、每个 peer 的地址/客户端/标志/累计字节与速率（附带
+CN 公网 GeoIP）、每个 web seed 的 URL/组/lane/累计字节/状态，以及 NS scheduler
+group、entry 和 lane target。总量采样还携带 libtorrent 的 `session_stats` 数值，引擎
+事件来自 libtorrent alert（含 `type` 字段）和 SDK 自身的事件。直链 HTTP 在下载层记录
+请求开始与结束事件（URL 已去凭据、查询串和片段），并记录每跳重定向、响应和状态重试
+（`http_hop_start`、`http_redirect`、`http_response`、`http_retry`）；plain 引擎记录每次
+URL 请求、重试、每文件结果与超时。peers 为空时不会伪造连接事件；用
+`nodestone log inspect <FILE>` 可在本机流式读取并汇总，`--json` 输出机器可读结果。
+日志不上传；关闭时 Client 不启动采样线程、不加载 GeoIP 库，也不创建文件。
 
 ## 超时语义
 
@@ -95,7 +117,8 @@ MinGW 运行时 DLL 放进产物目录；Linux/macOS 的发布归档由 `release
 
 ## 测试
 
-`nodestone-matrix` 自带三类测试：矩阵形状 / 抽样 / 报告格式的集成测试（`tests/matrix.rs`），
-引擎期限的本地 TCP 测试（`tests/timeout.rs`，不访问外网），以及 watchdog 单元测试
-（`src/watchdog.rs`）。`nodestone-cli` 的 `cli` 模块测试覆盖 `matrix` 的参数解析与
-`--timeout` / `--stall-timeout` 帮助文本。
+`nodestone-matrix` 自带四类测试：矩阵形状 / 抽样 / 报告格式的集成测试（`tests/matrix.rs`），
+引擎期限的本地 TCP 测试（`tests/timeout.rs`，不访问外网），矩阵日志测试
+（`tests/logging.rs`，用本地 HTTP 服务验证 cell 事件、采样与 footer 字节数），以及
+watchdog 单元测试（`src/watchdog.rs`）。`nodestone-cli` 的 `cli` 模块测试覆盖 `matrix`
+的参数解析与 `--timeout` / `--stall-timeout` 帮助文本。

@@ -17,12 +17,13 @@ name: release
 # 0.5.0 "Rust core" packaging: the client no longer consumes 0.4's prebuilt
 # nodestone-native-* bundles. The SDK source is checked out beside the client
 # (NodeStoneSDK/) at the ref pinned by .github/native-tag (currently
-# `native-v0.5.1`; workflow_dispatch may override it via `sdk_ref`), and
+# `native-v0.5.2`; workflow_dispatch may override it via `sdk_ref`), and
 # each job builds the pinned libtorrent fork as a shared library exactly the way
 # NodeStoneSDK's own ci.yml does. Each archive carries the binary, the
 # non-system runtime libraries copied beside it (libtorrent and its non-system
 # closure; system libraries such as glibc, macOS system dylibs and Windows
-# system DLLs are not bundled), README.txt, VERSION and LICENSE. The binary is
+# system DLLs are not bundled), README.txt, VERSION, LICENSE and
+# LICENSE-ip2region.md. The binary is
 # self-contained inside the extracted directory: its rpath is $ORIGIN
 # (DT_RPATH, transitive) on Linux, @executable_path on macOS, and sibling DLL
 # lookup on Windows — no LD_LIBRARY_PATH / DYLD_LIBRARY_PATH needed.
@@ -217,6 +218,7 @@ jobs:
 
           echo "$VERSION" > "$OUT/VERSION"
           cp LICENSE "$OUT/LICENSE"
+          cp crates/nodestone-diagnostics/data/LICENSE-ip2region.md "$OUT/LICENSE-ip2region.md"
           cat > "$OUT/README.txt" <<EOF
           nodestone ${VERSION} (Linux x86_64, glibc >= 2.35)
 
@@ -237,8 +239,9 @@ jobs:
           located via the executable's \$ORIGIN rpath. If you move only the binary,
           keep the *.so* files beside it or point LD_LIBRARY_PATH at them.
 
-          Commands: version, manifest, list, download, seed, status, daemon
+          Commands: version, manifest, list, download, seed, status, daemon, matrix, log
           Docs: https://github.com/NodeStoneDev/NodeStoneClient
+          License for the bundled ip2region data: LICENSE-ip2region.md
           EOF
 
           # Tar the parent so the archive carries a nodestone-<ver>-linux-x64/ top dir.
@@ -441,6 +444,7 @@ jobs:
 
           echo "$VERSION" > "$OUT/VERSION"
           cp LICENSE "$OUT/LICENSE"
+          cp crates/nodestone-diagnostics/data/LICENSE-ip2region.md "$OUT/LICENSE-ip2region.md"
           cat > "$OUT/README.txt" <<EOF
           nodestone ${VERSION} (Linux aarch64, glibc >= 2.35)
 
@@ -461,8 +465,9 @@ jobs:
           located via the executable's \$ORIGIN rpath. If you move only the binary,
           keep the *.so* files beside it or point LD_LIBRARY_PATH at them.
 
-          Commands: version, manifest, list, download, seed, status, daemon
+          Commands: version, manifest, list, download, seed, status, daemon, matrix, log
           Docs: https://github.com/NodeStoneDev/NodeStoneClient
+          License for the bundled ip2region data: LICENSE-ip2region.md
           EOF
 
           # Tar the parent so the archive carries a nodestone-<ver>-linux-arm64/ top dir.
@@ -673,6 +678,7 @@ jobs:
 
           echo "$VERSION" > "$OUT/VERSION"
           cp LICENSE "$OUT/LICENSE"
+          cp crates/nodestone-diagnostics/data/LICENSE-ip2region.md "$OUT/LICENSE-ip2region.md"
           cat > "$OUT/README.txt" <<EOF
           nodestone ${VERSION} (Windows x86_64)
 
@@ -685,8 +691,9 @@ jobs:
             nodestone.exe --help
             nodestone.exe version
 
-          Commands: version, manifest, list, download, seed, status, daemon
+          Commands: version, manifest, list, download, seed, status, daemon, matrix, log
           Docs: https://github.com/NodeStoneDev/NodeStoneClient
+          License for the bundled ip2region data: LICENSE-ip2region.md
           EOF
 
           # Zip + hash with Python: MSYS2's python is always present in the job.
@@ -1004,6 +1011,7 @@ jobs:
 
           echo "$VERSION" > "$OUT/VERSION"
           cp LICENSE "$OUT/LICENSE"
+          cp crates/nodestone-diagnostics/data/LICENSE-ip2region.md "$OUT/LICENSE-ip2region.md"
           cat > "$OUT/README.txt" <<EOF
           nodestone ${VERSION} (macOS arm64)
 
@@ -1030,8 +1038,9 @@ jobs:
           or, for an individual file:
             xattr -dr com.apple.quarantine ./nodestone
 
-          Commands: version, manifest, list, download, seed, status, daemon
+          Commands: version, manifest, list, download, seed, status, daemon, matrix, log
           Docs: https://github.com/NodeStoneDev/NodeStoneClient
+          License for the bundled ip2region data: LICENSE-ip2region.md
           EOF
 
           # Tar the parent so the archive carries a nodestone-<ver>-macos-arm64/ top dir.

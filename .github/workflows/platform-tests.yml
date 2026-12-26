@@ -22,7 +22,7 @@ on:
           - macos-arm64
           - macos-x86_64
       sdk_ref:
-        description: "NodeStoneSDK ref to build against (default: native-v0.5.1)"
+        description: "NodeStoneSDK ref to build against (default: native-v0.5.2)"
         required: false
         type: string
 
@@ -44,7 +44,7 @@ jobs:
         working-directory: client
     env:
       RUST_TARGET: aarch64-unknown-linux-gnu
-      SDK_REF: native-v0.5.1
+      SDK_REF: native-v0.5.2
     steps:
       - name: Checkout client
         uses: actions/checkout@v4
@@ -123,7 +123,7 @@ jobs:
         working-directory: client
     env:
       RUST_TARGET: aarch64-apple-darwin
-      SDK_REF: native-v0.5.1
+      SDK_REF: native-v0.5.2
       HOMEBREW_NO_AUTO_UPDATE: "1"
       HOMEBREW_NO_INSTALL_CLEANUP: "1"
     steps:
@@ -203,7 +203,7 @@ jobs:
         working-directory: client
     env:
       RUST_TARGET: x86_64-apple-darwin
-      SDK_REF: native-v0.5.1
+      SDK_REF: native-v0.5.2
       HOMEBREW_NO_AUTO_UPDATE: "1"
       HOMEBREW_NO_INSTALL_CLEANUP: "1"
     steps:

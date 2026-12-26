@@ -42,9 +42,8 @@ impl Engine {
     /// Parallelism values this engine runs.
     ///
     /// Plain HTTP is measured at 1/32/64/128 threads and Nodestone at 3/32/64/128
-    /// web-seed connections; 3 is included for the SDK because it is
-    /// libtorrent's stock `max_web_seed_connections` default, so that column
-    /// doubles as the "what an unpatched client would do" reference.
+    /// web-seed connections; 3 is kept as a low-parallelism reference point,
+    /// not as the SDK default (the SDK default is 64).
     pub fn levels(self) -> &'static [usize] {
         match self {
             Engine::Plain => &[1, 32, 64, 128],
@@ -93,6 +92,10 @@ pub struct Settings {
     pub stall_timeout_seconds: i32,
     /// Manifest providers (one per namespace) the `ns` cells use.
     pub providers: Vec<nodestone_core::Provider>,
+    /// Allow BitTorrent peer traffic in `ns` cells.
+    pub peers_enabled: bool,
+    /// Allow web-seed traffic; when false the CLI excludes `plain` cells.
+    pub web_seeds_enabled: bool,
 }
 
 impl Default for Settings {
@@ -106,6 +109,8 @@ impl Default for Settings {
             diag: Arc::new(Diag::off()),
             stall_timeout_seconds: 0,
             providers: Vec::new(),
+            peers_enabled: true,
+            web_seeds_enabled: true,
         }
     }
 }
