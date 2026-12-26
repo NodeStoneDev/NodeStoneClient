@@ -7,7 +7,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.5.1"
+version = "0.5.2"
 edition = "2021"
 rust-version = "1.89"
 license = "Apache-2.0"
@@ -20,7 +20,7 @@ nodestone-diagnostics = { path = "crates/nodestone-diagnostics" }
 
 # 0.5.0 Rust-core rewrite: consume the released SDK core. The matching SDK tag
 # also provides scripts/fetch-libtorrent.sh and the native engine C++ shim.
-nodestone-core = { git = "https://github.com/NodeStoneDev/NodeStoneSDK.git", tag = "native-v0.5.1" }
+nodestone-core = { git = "https://github.com/NodeStoneDev/NodeStoneSDK.git", tag = "native-v0.5.2" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -32,8 +32,3 @@ ureq = { version = "2", features = ["json", "tls"] }
 lto = "thin"
 codegen-units = 1
 strip = true
-
-# Local SDK worktree for developing the download controls and diagnostics
-# together. This section is replaced before release by the published SDK tag.
-[patch."https://github.com/NodeStoneDev/NodeStoneSDK.git"]
-nodestone-core = { path = "../sdk/crates/nodestone-core" }

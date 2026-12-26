@@ -396,7 +396,7 @@ pub fn run(cell: &PlainCell<'_>, mut on_tick: impl FnMut(u64, u64)) -> Result<Ru
                             }),
                         );
                     }
-                    diag.note(2, "plain", format_args!("GET {url}"));
+                    diag.note(2, "plain", format_args!("GET {redacted}"));
                     let result = fetch_to(
                         &agent,
                         url,
@@ -437,7 +437,7 @@ pub fn run(cell: &PlainCell<'_>, mut on_tick: impl FnMut(u64, u64)) -> Result<Ru
                             diag.note(
                                 2,
                                 "plain",
-                                format_args!("ok {n} bytes <- {url} ({})", file.rel_path),
+                                format_args!("ok {n} bytes <- {redacted} ({})", file.rel_path),
                             );
                             written = n;
                             ok = true;
@@ -467,7 +467,7 @@ pub fn run(cell: &PlainCell<'_>, mut on_tick: impl FnMut(u64, u64)) -> Result<Ru
                                     }),
                                 );
                             }
-                            diag.note(2, "plain", format_args!("{url}: {error}"));
+                            diag.note(2, "plain", format_args!("{redacted}: {error}"));
                             last_error = Some(error_text);
                             last_error_sanitized = Some(sanitized);
                         }

@@ -372,6 +372,14 @@ fn download_with_explicit_log_is_inspectable() {
         events.contains_key("sdk.http_request_end"),
         "missing end events: {events:?}"
     );
+    assert!(
+        events.contains_key("sdk.http_hop_start"),
+        "missing HTTP hop events: {events:?}"
+    );
+    assert!(
+        events.contains_key("sdk.http_response"),
+        "missing HTTP response events: {events:?}"
+    );
     assert!(events.contains_key("download.complete"), "{events:?}");
     assert!(events.contains_key("client.options"), "{events:?}");
 }

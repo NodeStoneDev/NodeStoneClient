@@ -131,6 +131,11 @@ pub fn run(
     };
 
     let client = Arc::new(Client::open(config).map_err(|error| map_error(error, &diag))?);
+    if diag.is_logging() {
+        client
+            .set_engine_diagnostics(true)
+            .map_err(|error| map_error(error, &diag))?;
+    }
     let sink = Arc::clone(&diag);
     client.set_log_sink(Some(Arc::new(move |event| {
         let level = event.level;
@@ -162,6 +167,8 @@ pub fn run(
     let sampler = if let Some(recorder) = diag.recorder() {
         let recorder = recorder.clone();
         let detail_client = Arc::clone(&client);
+        let event_client = Arc::clone(&client);
+        let event_recorder = recorder.clone();
         let totals_state = Arc::clone(&snapshot);
         let detail_state = Arc::clone(&snapshot);
         let sampler_started = Instant::now();
@@ -170,6 +177,16 @@ pub fn run(
                 .start_sampler(
                     diag.context(),
                     move || {
+                        if let Ok(events) = event_client.take_engine_diagnostics_events() {
+                            for event in events {
+                                let name = event
+                                    .get("type")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("alert")
+                                    .to_owned();
+                                event_recorder.event("engine", &name, event);
+                            }
+                        }
                         let progress = totals_state
                             .lock()
                             .map(|value| value.clone())
@@ -184,10 +201,19 @@ pub fn run(
                             .lock()
                             .map(|value| value.clone())
                             .unwrap_or(Value::Null);
+                        let active_http = detail_client.active_http_requests();
                         match detail_client.live_diagnostics() {
-                            Ok(engine) => json!({"progress": progress, "engine": engine}),
+                            Ok(engine) => json!({
+                                "progress": progress,
+                                "active_http": active_http,
+                                "engine": engine,
+                            }),
                             Err(error) => {
-                                json!({"progress": progress, "engine_error": error.to_string()})
+                                json!({
+                                    "progress": progress,
+                                    "active_http": active_http,
+                                    "engine_error": error.to_string(),
+                                })
                             }
                         }
                     },

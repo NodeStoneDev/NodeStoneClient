@@ -136,6 +136,9 @@ fn cmd_download_inner(cli: &Cli, args: &DownloadArgs, log: &LogSession) -> Resul
         );
     }
     let client = Arc::new(Client::open(config)?);
+    if logging {
+        client.set_engine_diagnostics(true)?;
+    }
     if let Some(recorder) = log.recorder() {
         let log_recorder = recorder.clone();
         client.set_log_sink(Some(Arc::new(move |event: LogEvent| {
@@ -279,6 +282,8 @@ fn cmd_download_inner(cli: &Cli, args: &DownloadArgs, log: &LogSession) -> Resul
     let sampler = if let Some(recorder) = log.recorder() {
         let recorder = recorder.clone();
         let client_for_detail = Arc::clone(&client);
+        let client_for_events = Arc::clone(&client);
+        let recorder_for_events = recorder.clone();
         let totals_state = Arc::clone(&state);
         let detail_state = Arc::clone(&state);
         Some(
@@ -286,6 +291,16 @@ fn cmd_download_inner(cli: &Cli, args: &DownloadArgs, log: &LogSession) -> Resul
                 .start_sampler(
                     json!({"command": "download"}),
                     move || {
+                        if let Ok(events) = client_for_events.take_engine_diagnostics_events() {
+                            for event in events {
+                                let name = event
+                                    .get("type")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("alert")
+                                    .to_owned();
+                                recorder_for_events.event("engine", &name, event);
+                            }
+                        }
                         totals_state
                             .lock()
                             .map(|value| value.clone())
@@ -296,10 +311,19 @@ fn cmd_download_inner(cli: &Cli, args: &DownloadArgs, log: &LogSession) -> Resul
                             .lock()
                             .map(|value| value.clone())
                             .unwrap_or(Value::Null);
+                        let active_http = client_for_detail.active_http_requests();
                         match client_for_detail.live_diagnostics() {
-                            Ok(engine) => json!({"progress": progress, "engine": engine}),
+                            Ok(engine) => json!({
+                                "progress": progress,
+                                "active_http": active_http,
+                                "engine": engine,
+                            }),
                             Err(error) => {
-                                json!({"progress": progress, "engine_error": error.to_string()})
+                                json!({
+                                    "progress": progress,
+                                    "active_http": active_http,
+                                    "engine_error": error.to_string(),
+                                })
                             }
                         }
                     },

@@ -72,10 +72,13 @@ SDK 引擎处理。provider 列表与 CLI 共用 `--provider-config`（见 [prov
 
 引擎明细包含每个 torrent 的状态、每个 peer 的地址/客户端/标志/累计字节与速率（附带
 CN 公网 GeoIP）、每个 web seed 的 URL/组/lane/累计字节/状态，以及 NS scheduler
-group、entry 和 lane target。直链 HTTP 在下载层记录请求开始与结束事件（URL 已去凭据、
-查询串和片段），plain 引擎记录每次 URL 请求、重试、每文件结果与超时。peers 为空时不会
-伪造连接事件；用 `nodestone log inspect <FILE>` 可在本机流式读取并汇总，`--json` 输出
-机器可读结果。日志不上传；关闭时 Client 不启动采样线程、不加载 GeoIP 库，也不创建文件。
+group、entry 和 lane target。总量采样还携带 libtorrent 的 `session_stats` 数值，引擎
+事件来自 libtorrent alert（含 `type` 字段）和 SDK 自身的事件。直链 HTTP 在下载层记录
+请求开始与结束事件（URL 已去凭据、查询串和片段），并记录每跳重定向、响应和状态重试
+（`http_hop_start`、`http_redirect`、`http_response`、`http_retry`）；plain 引擎记录每次
+URL 请求、重试、每文件结果与超时。peers 为空时不会伪造连接事件；用
+`nodestone log inspect <FILE>` 可在本机流式读取并汇总，`--json` 输出机器可读结果。
+日志不上传；关闭时 Client 不启动采样线程、不加载 GeoIP 库，也不创建文件。
 
 ## 超时语义
 
@@ -114,7 +117,8 @@ MinGW 运行时 DLL 放进产物目录；Linux/macOS 的发布归档由 `release
 
 ## 测试
 
-`nodestone-matrix` 自带三类测试：矩阵形状 / 抽样 / 报告格式的集成测试（`tests/matrix.rs`），
-引擎期限的本地 TCP 测试（`tests/timeout.rs`，不访问外网），以及 watchdog 单元测试
-（`src/watchdog.rs`）。`nodestone-cli` 的 `cli` 模块测试覆盖 `matrix` 的参数解析与
-`--timeout` / `--stall-timeout` 帮助文本。
+`nodestone-matrix` 自带四类测试：矩阵形状 / 抽样 / 报告格式的集成测试（`tests/matrix.rs`），
+引擎期限的本地 TCP 测试（`tests/timeout.rs`，不访问外网），矩阵日志测试
+（`tests/logging.rs`，用本地 HTTP 服务验证 cell 事件、采样与 footer 字节数），以及
+watchdog 单元测试（`src/watchdog.rs`）。`nodestone-cli` 的 `cli` 模块测试覆盖 `matrix`
+的参数解析与 `--timeout` / `--stall-timeout` 帮助文本。
