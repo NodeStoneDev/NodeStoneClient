@@ -11,17 +11,37 @@
 
 use std::fmt;
 use std::io::Write;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+
+use nodestone_diagnostics::Recorder;
+use serde_json::{json, Map, Value};
 
 /// A verbosity setting plus the lock that keeps concurrent writers apart.
 ///
 /// The engines write from their own threads (the SDK calls the log callback
 /// from libtorrent's thread), so every message is serialised through one lock;
 /// otherwise a 128-thread cell shreds its own output.
-#[derive(Debug)]
 pub struct Diag {
     level: u8,
-    lock: Mutex<()>,
+    lock: Arc<Mutex<()>>,
+    recorder: Option<Recorder>,
+    context: Value,
+}
+
+impl fmt::Debug for Diag {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Diag")
+            .field("level", &self.level)
+            .field(
+                "recorder",
+                &self
+                    .recorder
+                    .as_ref()
+                    .map(|r| r.path().display().to_string()),
+            )
+            .field("context", &self.context)
+            .finish()
+    }
 }
 
 impl Diag {
@@ -29,13 +49,75 @@ impl Diag {
     pub fn new(level: u8) -> Diag {
         Diag {
             level,
-            lock: Mutex::new(()),
+            lock: Arc::new(Mutex::new(())),
+            recorder: None,
+            context: json!({}),
         }
     }
 
     /// A sink that prints nothing.
     pub fn off() -> Diag {
         Diag::new(0)
+    }
+
+    /// A sink that prints messages and also records diagnostics to a file.
+    pub fn with_recorder(level: u8, recorder: Recorder) -> Diag {
+        Diag {
+            level,
+            lock: Arc::new(Mutex::new(())),
+            recorder: Some(recorder),
+            context: json!({}),
+        }
+    }
+
+    /// A copy sharing the same recorder with extra structured context.
+    pub fn extend_context(&self, fields: Value) -> Diag {
+        let mut context = self.context.clone();
+        if let (Value::Object(existing), Value::Object(extra)) = (&mut context, fields) {
+            for (key, value) in extra {
+                existing.insert(key, value);
+            }
+        }
+        Diag {
+            level: self.level,
+            lock: Arc::clone(&self.lock),
+            recorder: self.recorder.clone(),
+            context,
+        }
+    }
+
+    /// True when diagnostics sampling/events are recorded to a file.
+    pub fn is_logging(&self) -> bool {
+        self.recorder.is_some()
+    }
+
+    /// The active diagnostics recorder, if logging is enabled.
+    pub fn recorder(&self) -> Option<&Recorder> {
+        self.recorder.as_ref()
+    }
+
+    /// Structured context carried into sampler records and events.
+    pub fn context(&self) -> Value {
+        self.context.clone()
+    }
+
+    /// Records a structured event when a recorder is active.
+    pub fn event(&self, source: &str, name: &str, fields: Value) {
+        let Some(recorder) = &self.recorder else {
+            return;
+        };
+        let mut merged = match self.context.clone() {
+            Value::Object(object) => object,
+            _ => Map::new(),
+        };
+        if let Value::Object(fields) = fields {
+            for (key, value) in fields {
+                merged.insert(key, value);
+            }
+        } else {
+            merged.insert("message".to_string(), fields);
+        }
+        recorder.event(source, name, Value::Object(merged));
     }
 
     /// How verbose this run is: 0 quiet, 1 failures, 2 per-file detail.

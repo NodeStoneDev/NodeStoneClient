@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/nodestone-matrix",
     "crates/nodestone-cli",
+    "crates/nodestone-diagnostics",
 ]
 
 [workspace.package]
@@ -15,6 +16,7 @@ authors = ["Nodestone contributors"]
 
 [workspace.dependencies]
 nodestone-matrix = { path = "crates/nodestone-matrix" }
+nodestone-diagnostics = { path = "crates/nodestone-diagnostics" }
 
 # 0.5.0 Rust-core rewrite: consume the released SDK core. The matching SDK tag
 # also provides scripts/fetch-libtorrent.sh and the native engine C++ shim.
@@ -30,3 +32,8 @@ ureq = { version = "2", features = ["json", "tls"] }
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# Local SDK worktree for developing the download controls and diagnostics
+# together. This section is replaced before release by the published SDK tag.
+[patch."https://github.com/NodeStoneDev/NodeStoneSDK.git"]
+nodestone-core = { path = "../sdk/crates/nodestone-core" }

@@ -72,6 +72,12 @@ nodestone list --filter 1.0 --json      # 过滤 / JSON 输出
 nodestone download minecraft-1.0-full              # 下载某版本全部文件
 nodestone download minecraft-1.0-full --meta-only  # 只解析元数据
 nodestone download minecraft-1.0-full --report dl.json
+nodestone download minecraft-1.0-full --log         # 临时开启本次诊断日志
+nodestone download minecraft-1.0-full --peers off --web-seeds on
+
+nodestone log on                                     # 持久开启日志（默认关闭）
+nodestone log off
+nodestone log inspect <FILE> [--json]                # 离线查看、汇总诊断日志
 
 nodestone seed minecraft-1.0-full          # 做种并确认（卡住则默认 120s 超时退出）
 nodestone seed minecraft-1.0-full --watch  # 常驻做种
@@ -91,13 +97,22 @@ nodestone matrix list
 nodestone matrix files minecraft-1.0-full --limit 10
 nodestone matrix run minecraft-1.0-full --engine plain --sources origin --max-files 20 --timeout 300
 nodestone matrix run minecraft-1.0-full --engine ns --sources both --stall-timeout -1 --dry-run
+nodestone matrix run minecraft-1.0-full --engine ns --peers off --web-seeds on --log
 ```
 
 全局选项：`--cache-dir`、`--download-dir`、`--state-file`、`--provider-config <FILE>`（或 `NODESTONE_PROVIDER_CONFIG`）、`--tracker <URL>`（可重复，追加到每个种子）、`-q/--quiet`。
 
 provider 配置：默认只使用 Compass 官方 `minecraft` provider；`--provider-config` 可换成多命名空间列表（`minecraft`、`modloader_fabric`、`modloader_forge`、`modloader_neoforge`），文件格式、默认值、校验规则与示例见 [docs/providers.md](docs/providers.md)。不传该选项时若数据目录下存在 `providers.json` 会自动读取。
 
-数据目录默认：Windows 为 `%LOCALAPPDATA%\NodeStone`，Unix 为 `$XDG_DATA_HOME/nodestone` 或 `~/.local/share/nodestone`；可用 `NODESTONE_DATA_DIR` 覆盖。内含 `cache/`、`downloads/`、`state.json`。`matrix` 另接受 `--work-dir`（环境变量 `NODESTONE_MATRIX_WORK`，默认 `nodestone-matrix-work`）和 `--json`；`--stall-timeout` 为 0 使用 SDK 默认 30 秒，负值禁用，正值表示秒数。完整选项与超时语义见 [docs/matrix.md](docs/matrix.md)。
+数据目录默认：Windows 为 `%LOCALAPPDATA%\NodeStone`，Unix 为 `$XDG_DATA_HOME/nodestone` 或 `~/.local/share/nodestone`；可用 `NODESTONE_DATA_DIR` 覆盖。内含 `cache/`、`downloads/`、`state.json`、`settings.json` 和 `logs/`。`matrix` 另接受 `--work-dir`（环境变量 `NODESTONE_MATRIX_WORK`，默认 `nodestone-matrix-work`）和 `--json`；`--stall-timeout` 为 0 使用 SDK 默认 30 秒，负值禁用，正值表示秒数。完整选项与超时语义见 [docs/matrix.md](docs/matrix.md)。
+
+### 下载控制与诊断日志
+
+`download` 与 `matrix run` 都支持 `--peers on|off`、`--web-seeds on|off` 和 `--web-seed-connections N`（矩阵为每 cell 的并发级别）。peer 仅指 BitTorrent 普通 peer，web seed 指 torrent 的 HTTP 源与 NS 镜像源；两者可独立关闭并保留源列表，重新开启会重新连接。`matrix` 在 `--web-seeds off` 时不运行 plain HTTP cell；两个开关都关闭时 matrix 报用法错误。SDK 默认并发为 64。
+
+诊断日志默认关闭，开启后每个 `download` / `matrix run` 调用生成一个 gzip NDJSON 文件（`.nslog.gz`）。`--log` 不指定文件时写入 `<data-dir>/logs/`，并打印实际路径；`--log=FILE` 写入指定文件。持久开关只影响之后的 `download` / `matrix` 运行，由 `nodestone log on|off` 修改，设置保存在 `<data-dir>/settings.json`。日志只留在本机，不上传、不轮转、不限长度；关闭时不启用采样、不加载 GeoIP、不写额外文件。用户排查时直接提交生成的日志文件即可。
+
+日志包含运行参数与生效配置、时间事件、每 50ms 一次总进度、每 100ms 一次引擎明细（每个 peer、web seed、NS scheduler 组/lane 的累计字节、速率、连接与状态）、直接 HTTP 请求的起止事件，以及文件校验和错误。GeoIP 经 `ip2region` 的离线 CN 库匹配国内公网 IP 的省份、城市与运营商；IP 原样记录、不哈希，境外/私网/保留地址不附加 GeoIP。URL 会去掉凭据、查询串和片段。日志格式和读取限制见 [docs/matrix.md](docs/matrix.md) 与 `nodestone log inspect`。
 
 ## 做种与 daemon 的工作方式
 

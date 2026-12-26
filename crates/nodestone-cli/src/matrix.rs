@@ -21,8 +21,12 @@ use nodestone_matrix::nodestone::{self, NsSetup};
 use nodestone_matrix::report::Report;
 use nodestone_matrix::source::SourceFilter;
 use nodestone_matrix::{plain, Error, Result};
+use serde_json::json;
 
-use crate::cli::{Cli, MatrixArgs, MatrixCommand, MatrixFilesArgs, MatrixListArgs, MatrixRunArgs};
+use crate::cli::{
+    Cli, MatrixArgs, MatrixCommand, MatrixFilesArgs, MatrixListArgs, MatrixRunArgs, Toggle,
+};
+use crate::logging::{self, LogSession};
 
 /// Runs one `nodestone matrix` invocation. Returns the process exit code.
 pub fn run(cli: &Cli, args: &MatrixArgs) -> i32 {
@@ -185,6 +189,30 @@ fn cmd_files(cli: &Cli, args: &MatrixArgs, files_args: &MatrixFilesArgs) -> Resu
 }
 
 fn cmd_run(cli: &Cli, args: &MatrixArgs, run_args: &MatrixRunArgs) -> Result<()> {
+    let mut session =
+        LogSession::start(&run_args.log, "matrix", logging::matrix_meta(cli, run_args))
+            .map_err(sdk_error)?;
+    let result = cmd_run_inner(cli, args, run_args, &session);
+    match &result {
+        Ok(()) => session.finish(0, None),
+        Err(error) => session.finish(category(error) as i32, Some(&error.to_string())),
+    }
+    result
+}
+
+fn cmd_run_inner(
+    cli: &Cli,
+    args: &MatrixArgs,
+    run_args: &MatrixRunArgs,
+    log: &LogSession,
+) -> Result<()> {
+    let peers_enabled = run_args.peers.map(Toggle::enabled).unwrap_or(true);
+    let web_seeds_enabled = run_args.web_seeds.map(Toggle::enabled).unwrap_or(true);
+    if !peers_enabled && !web_seeds_enabled {
+        return Err(Error::Usage(
+            "--peers off and --web-seeds off would leave no download path".into(),
+        ));
+    }
     let work = &args.work_dir;
     std::fs::create_dir_all(work).map_err(|e| Error::io(work.display(), e))?;
 
@@ -226,6 +254,15 @@ fn cmd_run(cli: &Cli, args: &MatrixArgs, run_args: &MatrixRunArgs) -> Result<()>
             .stall_timeout
             .map_or(0, |v| v.clamp(i32::MIN as i64, i32::MAX as i64) as i32),
         providers: client.providers(),
+        peers_enabled,
+        web_seeds_enabled,
+    };
+    let settings = Settings {
+        diag: match log.recorder() {
+            Some(recorder) => Arc::new(Diag::with_recorder(run_args.verbose, recorder.clone())),
+            None => Arc::new(Diag::new(run_args.verbose)),
+        },
+        ..settings
     };
 
     let engines: Vec<Engine> = run_args
@@ -238,15 +275,37 @@ fn cmd_run(cli: &Cli, args: &MatrixArgs, run_args: &MatrixRunArgs) -> Result<()>
         .iter()
         .map(|f| SourceFilter::parse(f))
         .collect::<Result<Vec<_>>>()?;
-    let matrix = Matrix::full(corpus.clone(), settings.clone()).narrowed_to(
+    let mut matrix = Matrix::full(corpus.clone(), settings.clone()).narrowed_to(
         &engines,
         &filters,
         &run_args.level,
     );
+    if !web_seeds_enabled {
+        matrix.cells.retain(|cell| cell.engine != Engine::Plain);
+    }
     if matrix.is_empty() {
         return Err(Error::Usage(
-            "no cell matches the requested engines, sources, and levels".into(),
+            "no cell matches the requested engines, sources, levels, and source switches".into(),
         ));
+    }
+    if log.is_logging() {
+        log.event(
+            "matrix",
+            "plan",
+            json!({
+                "torrent": corpus.torrenthash,
+                "name": corpus.label,
+                "rounds": settings.rounds,
+                "timeout_seconds": run_args.timeout,
+                "clean": settings.clean,
+                "stall_timeout_seconds": settings.stall_timeout_seconds,
+                "peers_enabled": peers_enabled,
+                "web_seeds_enabled": web_seeds_enabled,
+                "cells": matrix.cells.iter().map(|cell| cell.id()).collect::<Vec<_>>(),
+                "files": corpus.files.len(),
+                "total_bytes": corpus.files.iter().map(|f| f.size.max(0) as u64).sum::<u64>(),
+            }),
+        );
     }
 
     if run_args.dry_run {
@@ -348,16 +407,34 @@ fn run_cell(
         .join(format!("{}-round{}", cell.id(), round));
     let _ = std::fs::remove_dir_all(&cell_dir);
     let download_dir = cell_dir.join("files");
+    let cell_diag = Arc::new(settings.diag.extend_context(json!({
+        "cell": cell.id(),
+        "round": round,
+        "engine": cell.engine.label(),
+        "threads": cell.threads,
+        "filter": cell.filter.label(),
+    })));
+    if cell_diag.is_logging() {
+        cell_diag.event(
+            "matrix",
+            "cell_start",
+            json!({
+                "cell": cell.id(),
+                "round": round,
+                "peers_enabled": settings.peers_enabled,
+                "web_seeds_enabled": settings.web_seeds_enabled,
+                "timeout_seconds": settings.timeout.as_secs_f64(),
+            }),
+        );
+    }
 
     // Say what the cell is about to talk to before it says nothing for 30s.
     // Cheap (a TCP connect per address, only when verbose) and it is the one
     // place where "the host is fine but the address the client picked is not"
     // becomes visible.
-    if settings.diag.wants(1) {
-        settings
-            .diag
-            .note(1, "cell", format_args!("{} starting", cell.id()));
-        nodestone_matrix::preflight::probe(corpus, cell.filter, &settings.diag);
+    if cell_diag.wants(1) {
+        cell_diag.note(1, "cell", format_args!("{} starting", cell.id()));
+        nodestone_matrix::preflight::probe(corpus, cell.filter, &cell_diag);
     }
 
     let started = std::time::Instant::now();
@@ -369,7 +446,7 @@ fn run_cell(
                 filter: cell.filter,
                 out_dir: &download_dir,
                 cancel: Arc::clone(&cancel),
-                diag: Arc::clone(&settings.diag),
+                diag: Arc::clone(&cell_diag),
                 timeout: settings.timeout,
             },
             |_, _| {},
@@ -387,12 +464,14 @@ fn run_cell(
                 extra_trackers: cli.tracker.clone(),
                 proxy,
                 providers: settings.providers.clone(),
+                peers_enabled: settings.peers_enabled,
+                web_seeds_enabled: settings.web_seeds_enabled,
             };
             nodestone::run(
                 corpus,
                 &setup,
                 Arc::clone(&cancel),
-                Arc::clone(&settings.diag),
+                Arc::clone(&cell_diag),
                 settings.timeout,
                 |_, _| {},
             )
@@ -417,6 +496,24 @@ fn run_cell(
 
     if settings.clean {
         let _ = std::fs::remove_dir_all(&cell_dir);
+    }
+    if cell_diag.is_logging() {
+        cell_diag.event(
+            "matrix",
+            "cell_end",
+            json!({
+                "cell": cell.id(),
+                "round": round,
+                "bytes": outcome.bytes,
+                "files_ok": outcome.files_ok,
+                "files_failed": outcome.files_failed,
+                "files_total": outcome.files_total,
+                "skipped_uncovered": outcome.skipped_uncovered,
+                "elapsed_seconds": outcome.elapsed.as_secs_f64(),
+                "mib_per_second": outcome.mib_per_second(),
+                "error": outcome.error,
+            }),
+        );
     }
     outcome
 }
