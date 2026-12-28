@@ -93,6 +93,7 @@ nodestone daemon --name minecraft-1.0-full --refresh-interval 300 --no-download
 
 # 交互式终端界面（nvim 风格：TREE / DETAIL 双栏、模式状态行、补全菜单）
 nodestone tui                                  # 别名：nodestone ui
+# TUI 界面预览：docs/screenshots/tui-main.png、tui-completion.png、tui-help.png、tui-filter.png
 # 在 shell 中启用动态补全（候选来自当前 CLI 与本地清单缓存）
 nodestone completion                          # 打印各 shell 的一次性启用命令
 nodestone completion bash                     # 只打印 bash 的启用行
