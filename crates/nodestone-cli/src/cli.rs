@@ -61,7 +61,7 @@ impl std::fmt::Display for ProxyChoice {
 }
 
 /// NodeStone client: download Minecraft, seed it, and keep it seeded.
-#[derive(Debug, Parser)]
+#[derive(Debug, Clone, Parser)]
 #[command(name = "nodestone", version, about, long_about = None)]
 #[command(propagate_version = true)]
 pub struct Cli {
@@ -115,7 +115,7 @@ pub struct Cli {
     pub command: Command,
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug, Clone, Subcommand)]
 pub enum Command {
     /// Report SDK/NCP/libtorrent versions and resolved directories.
     Version,
@@ -146,16 +146,23 @@ pub enum Command {
 
     /// Benchmark download throughput across engines and source filters.
     Matrix(MatrixArgs),
+
+    /// Open the interactive terminal interface (Neovim-style TUI).
+    #[command(alias = "ui")]
+    Tui,
+
+    /// Generate shell completion setup or explain how to enable it.
+    Completion(CompletionArgs),
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args)]
 pub struct ManifestArgs {
     /// Only print the revision number.
     #[arg(long)]
     pub revision_only: bool,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args)]
 pub struct ListArgs {
     /// Output as JSON instead of a table.
     #[arg(long)]
@@ -165,11 +172,15 @@ pub struct ListArgs {
     pub filter: Option<String>,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args)]
 pub struct DownloadArgs {
     /// Version/torrent name to download, e.g. `minecraft-1.21-full`.
     /// Mutually exclusive with --hash.
-    #[arg(value_name = "NAME", conflicts_with = "hash")]
+    #[arg(
+        value_name = "NAME",
+        conflicts_with = "hash",
+        add = clap_complete::engine::ArgValueCompleter::new(complete_torrent_name)
+    )]
     pub name: Option<String>,
     /// Exact torrent info-hash to download.
     #[arg(long, value_name = "HEX")]
@@ -195,13 +206,13 @@ pub struct DownloadArgs {
     pub log: Option<Option<PathBuf>>,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args)]
 pub struct LogArgs {
     #[command(subcommand)]
     pub command: LogCommand,
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug, Clone, Subcommand)]
 pub enum LogCommand {
     /// Enable diagnostics logging for every download and matrix run.
     On,
@@ -211,7 +222,7 @@ pub enum LogCommand {
     Inspect(LogInspectArgs),
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args)]
 pub struct LogInspectArgs {
     /// Path to an .nslog.gz file.
     #[arg(value_name = "FILE")]
@@ -221,10 +232,13 @@ pub struct LogInspectArgs {
     pub json: bool,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args)]
 pub struct SeedArgs {
     /// Version/torrent name to seed, e.g. `minecraft-1.21-full`.
-    #[arg(value_name = "NAME")]
+    #[arg(
+        value_name = "NAME",
+        add = clap_complete::engine::ArgValueCompleter::new(complete_torrent_name)
+    )]
     pub name: Option<String>,
     /// Exact torrent info-hash to seed.
     #[arg(long, value_name = "HEX")]
@@ -235,21 +249,21 @@ pub struct SeedArgs {
     pub watch: bool,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args)]
 pub struct StatusArgs {
     /// Output as JSON instead of a table.
     #[arg(long)]
     pub json: bool,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args)]
 pub struct RemoveArgs {
     /// Version/torrent name or info-hash to unenroll, e.g. `minecraft-1.21-full`.
     #[arg(value_name = "NAME_OR_HASH")]
     pub target: String,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args)]
 pub struct DaemonArgs {
     /// Version name to keep seeded (default: latest advertised by the manifest).
     #[arg(long, value_name = "NAME")]
@@ -270,7 +284,15 @@ pub struct DaemonArgs {
     pub once: bool,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args)]
+pub struct CompletionArgs {
+    /// Shell to print the completion setup for (bash, zsh, fish, elvish,
+    /// powershell). Omit to print the dynamic-completion instructions.
+    #[arg(value_name = "SHELL")]
+    pub shell: Option<String>,
+}
+
+#[derive(Debug, Clone, Args)]
 #[command(about = "Benchmark download throughput across engines and source filters")]
 pub struct MatrixArgs {
     /// Directory for caches, downloads and reports.
@@ -291,7 +313,7 @@ pub struct MatrixArgs {
     pub command: MatrixCommand,
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug, Clone, Subcommand)]
 pub enum MatrixCommand {
     /// Report the linked SDK versions, which is the first thing to check.
     Info,
@@ -306,14 +328,14 @@ pub enum MatrixCommand {
     Run(MatrixRunArgs),
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args)]
 pub struct MatrixListArgs {
     /// Also print each torrent's delivery kind and size.
     #[arg(long)]
     pub long: bool,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args)]
 pub struct MatrixFilesArgs {
     /// Torrent hash, or a name as printed by `list`.
     pub torrent: String,
@@ -323,7 +345,7 @@ pub struct MatrixFilesArgs {
     pub limit: usize,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args)]
 pub struct MatrixRunArgs {
     /// Torrent hash or name to measure.
     #[arg(default_value = "minecraft-1.20-full")]
@@ -491,8 +513,79 @@ pub fn data_dir() -> PathBuf {
     PathBuf::from(".nodestone")
 }
 
+/// Live completion for torrent names, backed by the cached manifest (no
+/// network access during completion).
+fn complete_torrent_name(current: &std::ffi::OsStr) -> Vec<clap_complete::CompletionCandidate> {
+    let current = current.to_string_lossy();
+    crate::tui::completion::torrent_candidates(
+        &crate::tui::completion::completion_cli(),
+        current.as_ref(),
+    )
+    .into_iter()
+    .map(|(value, help)| clap_complete::CompletionCandidate::new(value).help(Some(help.into())))
+    .collect()
+}
+
+/// The full clap command, used both for parsing and for dynamic completion.
+pub fn command() -> clap::Command {
+    use clap::CommandFactory;
+    Cli::command()
+}
+
+/// `nodestone completion [shell]`: print how to enable dynamic completions.
+pub fn cmd_completion(args: &CompletionArgs) -> i32 {
+    let shell = match args.shell.as_deref().map(str::to_ascii_lowercase) {
+        None => None,
+        Some(shell)
+            if matches!(
+                shell.as_str(),
+                "bash" | "zsh" | "fish" | "elvish" | "powershell"
+            ) =>
+        {
+            Some(shell)
+        }
+        Some(other) => {
+            eprintln!(
+                "error: unsupported shell '{other}' (expected bash, zsh, fish, elvish or powershell)"
+            );
+            return 2;
+        }
+    };
+    let instructions: &[(&str, &str)] = &[
+        ("bash", "source <(COMPLETE=bash nodestone)"),
+        ("zsh", "source <(COMPLETE=zsh nodestone)"),
+        ("fish", "COMPLETE=fish nodestone | source"),
+        ("elvish", "eval (E:COMPLETE=elvish nodestone | slurp)"),
+        ("powershell", "$env:COMPLETE = \"powershell\"; nodestone | Out-String | Invoke-Expression; Remove-Item Env:COMPLETE"),
+    ];
+    let shown: Vec<(&str, &str)> = match &shell {
+        Some(shell) => instructions
+            .iter()
+            .filter(|(name, _)| *name == shell.as_str())
+            .copied()
+            .collect(),
+        None => instructions.to_vec(),
+    };
+    println!(
+        "nodestone dynamic completions (candidates come from the live CLI, not a static script):"
+    );
+    for (name, line) in shown {
+        println!("  {name:<10} {line}");
+    }
+    println!();
+    println!("Enable once in your shell startup file. `nodestone download <Tab>` and");
+    println!("`nodestone seed <Tab>` then complete version names, and the interactive TUI's");
+    println!("`:` command line uses the same candidate source.");
+    0
+}
+
 /// Parse arguments and run. Returns the process exit code.
 pub fn run() -> i32 {
+    // `COMPLETE=<shell> nodestone ...` asks the binary for live completions.
+    // This must run before clap parses the command line.
+    clap_complete::CompleteEnv::with_factory(crate::cli::command)
+        .bin("nodestone")
+        .complete();
     let cli = Cli::parse();
     match crate::commands::dispatch(&cli) {
         Ok(code) => code,
@@ -850,6 +943,33 @@ mod tests {
         assert_eq!(config.download_dir, PathBuf::from("download-dir"));
 
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn tui_subcommand_parses_with_alias() {
+        assert!(matches!(parse(&["nodestone", "tui"]).command, Command::Tui));
+        assert!(matches!(parse(&["nodestone", "ui"]).command, Command::Tui));
+    }
+
+    #[test]
+    fn completion_accepts_known_shells_and_rejects_unknown() {
+        match parse(&["nodestone", "completion", "zsh"]).command {
+            Command::Completion(args) => assert_eq!(args.shell.as_deref(), Some("zsh")),
+            other => panic!("expected completion, got {other:?}"),
+        }
+        assert_eq!(cmd_completion(&CompletionArgs { shell: None }), 0);
+        assert_eq!(
+            cmd_completion(&CompletionArgs {
+                shell: Some("bash".into())
+            }),
+            0
+        );
+        assert_eq!(
+            cmd_completion(&CompletionArgs {
+                shell: Some("tcsh".into())
+            }),
+            2
+        );
     }
 
     #[test]

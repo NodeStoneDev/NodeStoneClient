@@ -11,6 +11,7 @@ mod matrix;
 mod output;
 mod providers;
 mod state;
+mod tui;
 
 fn main() {
     let exit = cli::run();
