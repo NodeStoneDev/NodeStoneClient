@@ -32,6 +32,8 @@ pub fn dispatch(cli: &Cli) -> Result<i32> {
         Command::Daemon(args) => cmd_daemon(cli, args),
         Command::Log(args) => crate::logging::run_log(args),
         Command::Matrix(args) => Ok(crate::matrix::run(cli, args)),
+        Command::Tui => crate::tui::run(cli),
+        Command::Completion(args) => Ok(crate::cli::cmd_completion(args)),
     }
 }
 
