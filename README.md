@@ -4,7 +4,7 @@ NodeStone 生态的 Minecraft Java 版下载 / 做种客户端。0.5 起直接�
 
 功能定位：**下载 Minecraft → 持续做种 → 作为 seeder 参与 BitTorrent v2 / DHT / PEX → 自动跟随清单更新并做种最新版本**。先交付 CLI，`daemon` 常驻进程为后续 Desktop / WebUI 复用同一核心。
 
-**状态：`0.5.2` 正式发布。** 0.5 为破坏性架构重写，迁移与设计记录见 [docs/0.5.0-rust-core.md](docs/0.5.0-rust-core.md) 和 SDK 的 `docs/rewrite-0.5.md`。
+**状态：`0.5.3` 正式发布。** 0.5 为破坏性架构重写，迁移与设计记录见 [docs/0.5.0-rust-core.md](docs/0.5.0-rust-core.md) 和 SDK 的 `docs/rewrite-0.5.md`。
 
 ## 特性
 
@@ -52,7 +52,7 @@ cargo test --workspace
 * **Windows**：使用 MSYS2 UCRT64 的 `gcc` 与 `x86_64-pc-windows-gnu` Rust 工具链；引擎构建脚本会把 libtorrent、OpenSSL 与 MinGW 运行时 DLL 复制到目标产物旁。示例：`export NODESTONE_LIBTORRENT_PREFIX=C:/path/to/lt-install; export NODESTONE_BOOST_PREFIX=C:/msys64/ucrt64; export NODESTONE_OPENSSL_PREFIX=C:/msys64/ucrt64`。
 * 依赖的 SDK 由 Cargo 按 tag 拉取；`.github/native-tag`（当前 `native-v0.5.2`）与 `Cargo.toml`/`Cargo.lock` 必须保持一致。开发时也可以 `workflow_dispatch` 的 `sdk_ref` 临时指定同一提交。
 
-### 发布包内容（0.5.2）
+### 发布包内容（0.5.3）
 
 * `nodestone-<版本>-windows-x64.zip`：`nodestone.exe` + 非系统 DLL 闭包（libtorrent、OpenSSL、MinGW 运行时等）+ `README.txt`、`VERSION`、`LICENSE`、`LICENSE-ip2region.md`。
 * `nodestone-<版本>-linux-x64.tar.gz`：`nodestone` + 非系统 `.so` 闭包（libtorrent 等；glibc 等系统库不打入）+ 同上文本文件；二进制带 `$ORIGIN` rpath。
@@ -129,7 +129,7 @@ provider 配置：默认只使用 Compass 官方 `minecraft` provider；`--provi
 3. daemon 把做种集写入 `state.json`；每次启动读回并对每个 enabled 种子重新 `seed_torrent`（SDK 不跨会话保留），再循环 `service_seed`。
 4. 每轮 `refresh_manifest`，若清单 revision 变化就重新挑选目标（默认最新的 `*-full`）下载并加入做种。加 `--all` 则做种清单中所有 torrent；只有 raw-file/integrated 交付、缺少 torrent 元数据的条目会被跳过。
 
-## 已知限制（0.5.2）
+## 已知限制（0.5.3）
 
 * 磁力链接投递暂不支持；仅有磁力链接的种子返回明确错误。
 * HTTP 层会对瞬时传输错误与 429/502/503/504 自动重试 2 次（指数退避，尊重 `Retry-After`，等待封顶 10 秒）；过期直链的 401/403/404/410 会触发一次清单刷新后重试。清单、签名与证书错误不重试。
@@ -138,10 +138,11 @@ provider 配置：默认只使用 Compass 官方 `minecraft` provider；`--provi
 * Linux 包要求 glibc ≥ 2.35；Windows 使用 MinGW UCRT64 工具链，产物不依赖 MSVCRT 运行库。
 * 诊断日志只记录客户端可见的事件与采样：直链 HTTP 的 hop、重定向、响应和重试会被记录，但不记录 DNS/TCP/TLS 握手细节；libtorrent 内部事件通过其 alert 队列采集，`piece_finished` 等事件取决于 libtorrent 自身的告警设置。
 
-## 验证范围（2026-12-26，0.5.2）
+## 验证范围（2026-12-29，0.5.3）
 
 * SDK 0.5.2 已发布 `native-v0.5.2`；新增下载限速与 peer/web-seed 开关（默认 WebSeed 连接数 64）、完整诊断事件与快照接口。Client 0.5.2 使用同一 tag。
 * 本机测试（2026-12-26）覆盖诊断日志 crate、CLI 端到端（直链下载、持久开关、显式日志与关闭行为）、matrix plain 引擎日志、SDK 引擎事件/限速测试与 C ABI 测试：Client 全量 71 项测试通过（CLI 29、下载日志端到端 2、diagnostics 6、matrix 单测 18、matrix 集成 14、timeout 2）；SDK engine 18 项、core 与 C ABI 全部套件通过。CI 使用 Linux/Windows/macOS 构建后复验。
+* 本机测试（2026-12-29）覆盖新增的 TUI 与 shell 动态补全：`cargo test --workspace --locked --offline` 全量通过（CLI 37 单测 + 2 集成、diagnostics 6、matrix 单测 18 + 集成 14 + 日志 1 + 超时 2）；TUI 在 xvfb 虚拟显示器上的真实 `konsole` 终端内截图验证（主视图、补全菜单、帮助、过滤，见 `docs/screenshots/`）；三平台 CI 通过。
 * 历史真实网络数据（0.5.1）：三节点 `minecraft-26.2-full` 测试中 NS-128 最好成绩在 Windows 本机 / lan150 / ali121 分别为 43.97 / 59.78 / 22.05 MiB/s，plain-128 分别为 27.90 / 29.29 / 20.59 MiB/s；两引擎均为 5194/5194 文件、0 失败。该项不包含 0.5.2 新功能的真实网络复测。
 * 真实网络与干净安装检查项见 SDK 的 `docs/real-network-acceptance.md`；尚未完成的跨平台/公网项不视为已验证。
 

@@ -1373,7 +1373,7 @@ dependencies = [
 
 [[package]]
 name = "nodestone-cli"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "base64 0.22.1",
  "blake2",
@@ -1415,7 +1415,7 @@ dependencies = [
 
 [[package]]
 name = "nodestone-diagnostics"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "flate2",
  "serde",
@@ -1432,7 +1432,7 @@ dependencies = [
 
 [[package]]
 name = "nodestone-matrix"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "nodestone-core",
  "nodestone-diagnostics",
