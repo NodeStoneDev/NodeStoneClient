@@ -91,6 +91,13 @@ nodestone daemon --all                  # 做种清单里所有 torrent（全量
 nodestone daemon --all --no-download    # 只做种本地已有的文件
 nodestone daemon --name minecraft-1.0-full --refresh-interval 300 --no-download
 
+# 交互式终端界面（nvim 风格：TREE / DETAIL 双栏、模式状态行、补全菜单）
+nodestone tui                                  # 别名：nodestone ui
+# 在 shell 中启用动态补全（候选来自当前 CLI 与本地清单缓存）
+nodestone completion                          # 打印各 shell 的一次性启用命令
+nodestone completion bash                     # 只打印 bash 的启用行
+source <(COMPLETE=bash nodestone)             # bash 示例，之后 Tab 补全版本名
+
 # 吞吐矩阵（从 Tongstone 工具移植，见 docs/matrix.md）
 nodestone matrix info
 nodestone matrix list
