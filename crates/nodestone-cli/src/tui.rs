@@ -27,10 +27,12 @@ use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
-    Block, BorderType, Borders, Clear, Paragraph, Row, Table, TableState, Wrap,
+    Block, BorderType, Borders, Clear, Paragraph, Row, Sparkline, Table, TableState, Wrap,
 };
 use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
+
+use nodestone_diagnostics::{CurveBuilder, SpeedCurve, TotalsTracker, DEFAULT_BUCKET_MS};
 
 use crate::cli::Cli;
 use crate::output::{human_bytes, human_rate, percent};
@@ -171,6 +173,51 @@ pub enum MessageKind {
 #[derive(Debug, Clone, Default)]
 pub struct TaskProgress {
     pub line: String,
+    /// Bytes downloaded so far, used to derive the instantaneous speed.
+    pub bytes_done: i64,
+    /// Cumulative rate reported by the engine, bytes per second.
+    pub rate: f64,
+}
+
+/// In-memory speed history for the current task, drawn as a curve in the
+/// main pane. Rates are derived from byte deltas between progress callbacks.
+#[derive(Debug, Default)]
+pub struct SpeedTracker {
+    tracker: TotalsTracker,
+    builder: Option<CurveBuilder>,
+    last_rate: f64,
+}
+
+impl SpeedTracker {
+    /// Forgets the previous task's curve.
+    pub fn reset(&mut self) {
+        self.tracker = TotalsTracker::new();
+        self.builder = None;
+        self.last_rate = 0.0;
+    }
+
+    /// Feeds one progress callback.
+    pub fn push(&mut self, elapsed_ms: u64, bytes_done: i64, rate: f64) {
+        if let Some(rate) = self
+            .tracker
+            .push(elapsed_ms, Some(bytes_done as f64), Some(rate))
+        {
+            self.last_rate = rate;
+            self.builder
+                .get_or_insert_with(|| CurveBuilder::new(DEFAULT_BUCKET_MS))
+                .push(elapsed_ms, rate);
+        }
+    }
+
+    /// Most recent instantaneous rate, bytes per second.
+    pub fn last_rate(&self) -> f64 {
+        self.last_rate
+    }
+
+    /// Curve built so far, if any samples were recorded.
+    pub fn curve(&self) -> Option<SpeedCurve> {
+        self.builder.as_ref().and_then(CurveBuilder::curve)
+    }
 }
 
 /// Result of a background task, delivered on the UI's channel.
@@ -192,6 +239,8 @@ pub struct Task {
     progress: TaskProgress,
     /// A manifest refresh refreshes the listing when it completes.
     refresh: bool,
+    /// When the task started, for speed curve timestamps.
+    started: Instant,
 }
 
 impl Task {
@@ -264,6 +313,8 @@ pub struct App {
     pub task: Option<Task>,
     pub show_help: bool,
     pub cached_dir: PathBuf,
+    /// Download speed curve of the current (or most recent) task.
+    pub speed: SpeedTracker,
 }
 
 impl App {
@@ -303,6 +354,7 @@ impl App {
             task: None,
             show_help: false,
             cached_dir,
+            speed: SpeedTracker::default(),
         };
         app.push_message(MessageKind::Info, "press ? for keybindings, :q to quit");
         let cli = app.cli.clone();
@@ -446,6 +498,11 @@ impl App {
         while let Ok(event) = task.rx.try_recv() {
             match event {
                 TaskEvent::Progress(progress) => {
+                    if progress.bytes_done > 0 {
+                        let elapsed_ms = task.started.elapsed().as_millis() as u64;
+                        self.speed
+                            .push(elapsed_ms, progress.bytes_done, progress.rate);
+                    }
                     task.progress = progress;
                     changed = true;
                 }
@@ -535,20 +592,32 @@ fn spawn_job(app: &mut App, kind: JobKind) {
         let outcome = run_job(&cli, kind, &thread_cancel, &tx);
         let _ = tx.send(outcome);
     });
+    app.speed.reset();
     let progress = TaskProgress {
         line: format!("{label}: starting…"),
+        ..TaskProgress::default()
     };
     app.task = Some(Task {
         cancel,
         rx,
         progress,
         refresh,
+        started: Instant::now(),
     });
 }
 
-fn send_progress(tx: &Sender<TaskEvent>, label: &str, line: impl Into<String>, _fraction: f64) {
+fn send_progress(
+    tx: &Sender<TaskEvent>,
+    label: &str,
+    line: impl Into<String>,
+    _fraction: f64,
+    bytes_done: i64,
+    rate: f64,
+) {
     let _ = tx.send(TaskEvent::Progress(TaskProgress {
         line: format!("{label}: {}", line.into()),
+        bytes_done,
+        rate,
     }));
 }
 
@@ -571,7 +640,7 @@ fn run_job(cli: &Cli, kind: JobKind, cancel: &CancelHandle, tx: &Sender<TaskEven
         let client = Arc::new(Client::open(config)?);
         match kind {
             JobKind::Refresh => {
-                send_progress(tx, &label, "contacting providers…", 0.0);
+                send_progress(tx, &label, "contacting providers…", 0.0, 0, 0.0);
                 let revision = client.refresh_manifest_with_cancel(cancel)?;
                 let listings = client.list_torrents()?;
                 let mut lines = vec![format!(
@@ -616,6 +685,8 @@ fn run_job(cli: &Cli, kind: JobKind, cancel: &CancelHandle, tx: &Sender<TaskEven
                             human_rate(p.rate)
                         ),
                         p.fraction(),
+                        p.bytes_done,
+                        p.rate,
                     );
                 };
                 let mut on_prepare = |p: Progress| {
@@ -628,6 +699,8 @@ fn run_job(cli: &Cli, kind: JobKind, cancel: &CancelHandle, tx: &Sender<TaskEven
                             p.files_total,
                             human_bytes(p.bytes_total)
                         ),
+                        0.0,
+                        0,
                         0.0,
                     );
                 };
@@ -908,10 +981,57 @@ fn render_tree(frame: &mut Frame, area: Rect, app: &mut App) {
 }
 
 fn render_main(frame: &mut Frame, area: Rect, app: &mut App) {
+    let curve = app.speed.curve();
+    let current_rate = app.speed.last_rate();
+    let show_speed =
+        curve.as_ref().is_some_and(|curve| !curve.rates.is_empty()) && area.height >= 12;
+    let (content, speed_area) = if show_speed {
+        let rows = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Min(4), Constraint::Length(5)])
+            .split(area);
+        (rows[0], Some(rows[1]))
+    } else {
+        (area, None)
+    };
     match app.view {
-        View::Detail => render_detail(frame, area, app),
-        View::Output => render_output(frame, area, app),
+        View::Detail => render_detail(frame, content, app),
+        View::Output => render_output(frame, content, app),
     }
+    if let (Some(curve), Some(speed_area)) = (curve, speed_area) {
+        render_speed(frame, speed_area, &curve, current_rate);
+    }
+}
+
+/// Draws the download speed curve below the main pane.
+fn render_speed(frame: &mut Frame, area: Rect, curve: &SpeedCurve, current_rate: f64) {
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(palette::DIM))
+        .title(Span::styled(
+            format!(
+                " SPEED  now {}  max {}  avg {} ",
+                human_rate(current_rate),
+                human_rate(curve.max_rate),
+                human_rate(curve.average_rate)
+            ),
+            Style::default().fg(palette::CYAN),
+        ))
+        .style(Style::default().bg(palette::PANEL).fg(palette::FG));
+    // Sparkline units are KiB/s so slow links still register a bar.
+    let data: Vec<u64> = curve
+        .rates
+        .iter()
+        .map(|rate| (*rate / 1024.0).round().max(0.0) as u64)
+        .collect();
+    let max = data.iter().copied().max().unwrap_or(1).max(1);
+    let sparkline = Sparkline::default()
+        .block(block)
+        .data(data)
+        .max(max)
+        .style(Style::default().fg(palette::GREEN));
+    frame.render_widget(sparkline, area);
 }
 
 fn render_detail(frame: &mut Frame, area: Rect, app: &mut App) {
@@ -1964,6 +2084,7 @@ mod tests {
             task: None,
             show_help: false,
             cached_dir: PathBuf::from("/tmp/nodestone"),
+            speed: SpeedTracker::default(),
         }
     }
 
@@ -2039,6 +2160,20 @@ mod tests {
         assert!(text.contains("minecraft-1.20-full"), "{text}");
         // Candidates are listed right above the prompt, command line intact.
         assert!(text.contains(":download minecraft-1."), "{text}");
+    }
+
+    #[test]
+    fn speed_curve_panel_renders_in_main_pane() {
+        let mut app = app_for_test();
+        app.table.select(Some(0));
+        app.speed.push(0, 0, 0.0);
+        app.speed.push(1000, 1024 * 1024, 1024.0 * 1024.0);
+        app.speed.push(2000, 3 * 1024 * 1024, 2.0 * 1024.0 * 1024.0);
+        let text = render(&mut app);
+        assert!(text.contains("SPEED"), "{text}");
+        assert!(text.contains("max 2.0 MiB/s"), "{text}");
+        assert!(text.contains("avg 1.0 MiB/s"), "{text}");
+        assert!(text.contains("now 2.0 MiB/s"), "{text}");
     }
 
     #[test]
