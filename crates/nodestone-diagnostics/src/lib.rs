@@ -5,10 +5,12 @@
 //! share the file themselves. Logging code is only invoked when a recorder is
 //! active, so normal commands pay no sampling or GeoIP cost.
 
+mod curve;
 mod format;
 mod geoip;
 mod inspect;
 
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -22,6 +24,10 @@ use flate2::write::GzEncoder;
 use flate2::Compression;
 use serde_json::{json, Map, Value};
 
+pub use curve::{
+    curve_key, format_rate, totals_parts, CurveBuilder, SpeedCurve, TotalsTracker,
+    DEFAULT_BUCKET_MS, MAX_POINTS,
+};
 pub use format::{now_unix_ms, utc_compact, utc_timestamp};
 pub use geoip::{GeoInfo, GeoResolver};
 pub use inspect::{inspect_file, inspection_json, inspection_text, Inspection};
@@ -93,6 +99,30 @@ struct Inner {
     samples: AtomicU64,
     dropped: AtomicU64,
     geo: Option<GeoResolver>,
+    curves: Mutex<BTreeMap<String, CurveState>>,
+}
+
+/// Instantaneous-rate tracker and curve builder for one diagnostics context.
+#[derive(Default)]
+struct CurveState {
+    tracker: TotalsTracker,
+    builder: Option<CurveBuilder>,
+}
+
+impl CurveState {
+    fn push(&mut self, elapsed_ms: u64, payload: &Value) {
+        let (bytes, cumulative) = totals_parts(payload);
+        let Some(rate) = self.tracker.push(elapsed_ms, bytes, cumulative) else {
+            return;
+        };
+        self.builder
+            .get_or_insert_with(|| CurveBuilder::new(DEFAULT_BUCKET_MS))
+            .push(elapsed_ms, rate);
+    }
+
+    fn curve(&self) -> Option<SpeedCurve> {
+        self.builder.as_ref().and_then(CurveBuilder::curve)
+    }
 }
 
 impl Recorder {
@@ -178,6 +208,7 @@ impl Recorder {
             samples: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
             geo,
+            curves: Mutex::new(BTreeMap::new()),
         });
         let recorder = Self { inner };
         recorder.send_value(&Value::Object(header));
@@ -243,6 +274,13 @@ impl Recorder {
         if kind == "detail" {
             self.enrich_detail(&mut payload);
         }
+        let elapsed_ms = self.elapsed_ms();
+        if kind == "totals" {
+            let key = curve_key(context);
+            if let Ok(mut curves) = self.inner.curves.lock() {
+                curves.entry(key).or_default().push(elapsed_ms, &payload);
+            }
+        }
         let mut object = Map::new();
         object.insert("t".to_string(), Value::from("sample"));
         object.insert("kind".to_string(), Value::from(kind));
@@ -251,7 +289,7 @@ impl Recorder {
             Value::from(self.inner.seq.fetch_add(1, Ordering::Relaxed) + 1),
         );
         object.insert("ts".to_string(), Value::from(now_unix_ms()));
-        object.insert("elapsed_ms".to_string(), Value::from(self.elapsed_ms()));
+        object.insert("elapsed_ms".to_string(), Value::from(elapsed_ms));
         if let Some(extra) = context.as_object() {
             for (key, value) in extra {
                 if !object.contains_key(key) {
@@ -334,6 +372,22 @@ impl Recorder {
         };
         for value in object.values_mut() {
             redact_value(value);
+        }
+        let curves: BTreeMap<String, SpeedCurve> = self
+            .inner
+            .curves
+            .lock()
+            .map(|states| {
+                states
+                    .iter()
+                    .filter_map(|(key, state)| state.curve().map(|curve| (key.clone(), curve)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !curves.is_empty() {
+            if let Ok(value) = serde_json::to_value(&curves) {
+                object.insert("speed_curves".to_string(), value);
+            }
         }
         object.insert("t".to_string(), Value::from("footer"));
         object.insert(
@@ -544,6 +598,53 @@ mod tests {
             "plain message with no url"
         );
         assert_eq!(redact_text("http://example.com?x=1"), "http://example.com");
+    }
+
+    #[test]
+    fn records_speed_curve_in_footer_and_inspection() {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("target")
+            .join(format!("diag-curve-test-{}", std::process::id()));
+        let path = dir.join("curve.nslog.gz");
+        let _ = std::fs::remove_dir_all(&dir);
+        let recorder = Recorder::create(&path, json!({"command": "download"})).unwrap();
+        let context = json!({"command": "download"});
+        recorder.sample(
+            "totals",
+            &context,
+            "totals",
+            json!({"bytes_done": 0, "rate": 0.0}),
+        );
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        recorder.sample(
+            "totals",
+            &context,
+            "totals",
+            json!({"bytes_done": 1_000_000, "rate": 100.0}),
+        );
+        recorder.finish(json!({})).unwrap();
+
+        let inspection = inspect_file(&path).unwrap();
+        let curve = inspection
+            .speed_curves
+            .get("download")
+            .expect("speed curve for download");
+        assert_eq!(curve.rates.len(), 1);
+        assert!(curve.max_rate > 1_000_000.0);
+        assert!(inspection
+            .footer
+            .as_ref()
+            .and_then(|footer| footer.get("speed_curves"))
+            .and_then(|curves| curves.get("download"))
+            .is_some());
+        let text = inspection_text(&inspection);
+        assert!(text.contains("speed curve download"));
+        assert!(inspection_json(&inspection)
+            .unwrap()
+            .contains("speed_curves"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

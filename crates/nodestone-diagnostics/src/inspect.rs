@@ -9,6 +9,10 @@ use flate2::read::GzDecoder;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::curve::{
+    curve_key, format_rate, totals_parts, CurveBuilder, SpeedCurve, TotalsTracker,
+    DEFAULT_BUCKET_MS,
+};
 use crate::format::utc_timestamp;
 use crate::{DiagError, Result};
 
@@ -34,6 +38,9 @@ pub struct Inspection {
     pub footer_present: bool,
     pub truncated: bool,
     pub read_error: Option<String>,
+    /// Download speed curves, one per task or matrix cell, derived from the
+    /// totals samples (or copied from the footer when no samples are present).
+    pub speed_curves: BTreeMap<String, SpeedCurve>,
 }
 
 /// Reads a gzip NDJSON log file and validates its basic structure. A truncated
@@ -63,7 +70,10 @@ pub fn inspect_file(path: &Path) -> Result<Inspection> {
         footer_present: false,
         truncated: false,
         read_error: None,
+        speed_curves: BTreeMap::new(),
     };
+
+    let mut curve_states: BTreeMap<String, (TotalsTracker, CurveBuilder)> = BTreeMap::new();
 
     let mut buf = Vec::new();
     loop {
@@ -125,6 +135,32 @@ pub fn inspect_file(path: &Path) -> Result<Inspection> {
                         inspection.samples += 1;
                         if let Some(kind) = value.get("kind").and_then(Value::as_str) {
                             *inspection.sample_kinds.entry(kind.to_string()).or_default() += 1;
+                            if kind == "totals" {
+                                if let (Some(elapsed), Some(payload)) = (
+                                    value.get("elapsed_ms").and_then(Value::as_u64),
+                                    value.get("totals"),
+                                ) {
+                                    let mut context = value.clone();
+                                    if context.get("cell").is_none() {
+                                        if let Some(command) = inspection
+                                            .header
+                                            .as_ref()
+                                            .and_then(|header| header.get("command"))
+                                            .and_then(Value::as_str)
+                                        {
+                                            context["command"] = Value::from(command);
+                                        }
+                                    }
+                                    let key = curve_key(&context);
+                                    let (bytes, cumulative) = totals_parts(payload);
+                                    let state = curve_states.entry(key).or_insert_with(|| {
+                                        (TotalsTracker::new(), CurveBuilder::new(DEFAULT_BUCKET_MS))
+                                    });
+                                    if let Some(rate) = state.0.push(elapsed, bytes, cumulative) {
+                                        state.1.push(elapsed, rate);
+                                    }
+                                }
+                            }
                         }
                     }
                     Some("event") => {
@@ -165,6 +201,23 @@ pub fn inspect_file(path: &Path) -> Result<Inspection> {
                 inspection.truncated = true;
                 inspection.read_error = Some(error.to_string());
                 break;
+            }
+        }
+    }
+    for (key, (_, builder)) in curve_states {
+        if let Some(curve) = builder.curve() {
+            inspection.speed_curves.insert(key, curve);
+        }
+    }
+    if inspection.speed_curves.is_empty() {
+        if let Some(curves) = inspection
+            .footer
+            .as_ref()
+            .and_then(|footer| footer.get("speed_curves"))
+            .cloned()
+        {
+            if let Ok(parsed) = serde_json::from_value::<BTreeMap<String, SpeedCurve>>(curves) {
+                inspection.speed_curves = parsed;
             }
         }
     }
@@ -215,6 +268,18 @@ pub fn inspection_text(inspection: &Inspection) -> String {
             out.push_str(&format!(" {kind}={count}"));
         }
         out.push('\n');
+    }
+    if !inspection.speed_curves.is_empty() {
+        for (key, curve) in &inspection.speed_curves {
+            out.push_str(&format!(
+                "speed curve {key} ({:.1}s buckets, {} points): max {}, avg {}\n",
+                curve.bucket_ms as f64 / 1000.0,
+                curve.rates.len(),
+                format_rate(curve.max_rate),
+                format_rate(curve.average_rate),
+            ));
+            out.push_str(&format!("  {}\n", curve.sparkline(60)));
+        }
     }
     if !inspection.event_counts.is_empty() {
         out.push_str("events:\n");
