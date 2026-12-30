@@ -382,6 +382,17 @@ fn download_with_explicit_log_is_inspectable() {
     );
     assert!(events.contains_key("download.complete"), "{events:?}");
     assert!(events.contains_key("client.options"), "{events:?}");
+    let curves = value["speed_curves"]
+        .as_object()
+        .expect("speed curves in inspection JSON");
+    let curve = curves.get("download").expect("speed curve for download");
+    assert_eq!(curve["bucket_ms"], 1000);
+    assert!(
+        curve["rates"]
+            .as_array()
+            .is_some_and(|rates| !rates.is_empty()),
+        "speed curve has no points: {curve}"
+    );
 }
 
 #[test]

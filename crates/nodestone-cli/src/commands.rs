@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use nodestone_core::{
     BatchItem, Client, DiagnosticEvent, Error, LogEvent, Result, SeedState, TorrentListing,
@@ -252,10 +253,24 @@ fn cmd_download_inner(cli: &Cli, args: &DownloadArgs, log: &LogSession) -> Resul
     let mut last_pct = -1i64;
     let mut last_files_done = -1i32;
     let mut last_bytes_total = -1i64;
+    let progress_started = Instant::now();
+    let speed_curve = Rc::new(RefCell::new((
+        nodestone_diagnostics::TotalsTracker::new(),
+        nodestone_diagnostics::CurveBuilder::new(nodestone_diagnostics::DEFAULT_BUCKET_MS),
+    )));
     let mut on_progress = {
         let state = Arc::clone(&state);
         let line = Rc::clone(&line);
+        let speed_curve = Rc::clone(&speed_curve);
         move |p: nodestone_core::Progress| {
+            let elapsed_ms = progress_started.elapsed().as_millis() as u64;
+            let mut speed = speed_curve.borrow_mut();
+            if let Some(rate) = speed
+                .0
+                .push(elapsed_ms, Some(p.bytes_done as f64), Some(p.rate))
+            {
+                speed.1.push(elapsed_ms, rate);
+            }
             if logging {
                 if let Ok(mut current) = state.lock() {
                     *current = progress_snapshot(&p, "downloading");
@@ -351,6 +366,16 @@ fn cmd_download_inner(cli: &Cli, args: &DownloadArgs, log: &LogSession) -> Resul
         human_bytes(payload_bytes(&meta)),
         outcome.failure_count()
     ));
+    if !cli.quiet {
+        if let Some(curve) = speed_curve.borrow().1.curve() {
+            eprintln!(
+                "speed curve  {}  max {}  avg {}",
+                curve.sparkline(48),
+                human_rate(curve.max_rate),
+                human_rate(curve.average_rate)
+            );
+        }
+    }
 
     if logging {
         if let Ok(mut current) = state.lock() {
