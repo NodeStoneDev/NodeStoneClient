@@ -94,6 +94,7 @@ nodestone daemon --name minecraft-1.0-full --refresh-interval 300 --no-download
 
 # 交互式终端界面（nvim 风格：TREE / DETAIL 双栏、模式状态行、补全菜单）
 nodestone tui                                  # 别名：nodestone ui
+# 下载时主区域底部显示速度曲线：1 秒一个柱，标题显示当前/峰值/平均速率
 # TUI 界面预览：docs/screenshots/tui-main.png、tui-completion.png、tui-help.png、tui-filter.png
 # 在 shell 中启用动态补全（候选来自当前 CLI 与本地清单缓存）
 nodestone completion                          # 打印各 shell 的一次性启用命令
@@ -121,7 +122,9 @@ provider 配置：默认只使用 Compass 官方 `minecraft` provider；`--provi
 
 诊断日志默认关闭，开启后每个 `download` / `matrix run` 调用生成一个 gzip NDJSON 文件（`.nslog.gz`）。`--log` 不指定文件时写入 `<data-dir>/logs/`，并打印实际路径；`--log=FILE` 写入指定文件。持久开关只影响之后的 `download` / `matrix` 运行，由 `nodestone log on|off` 修改，设置保存在 `<data-dir>/settings.json`。日志只留在本机，不上传、不轮转、不限长度；关闭时不启用采样、不加载 GeoIP、不写额外文件。用户排查时直接提交生成的日志文件即可。
 
-日志包含运行参数与生效配置、时间事件、每 50ms 一次总进度、每 100ms 一次引擎明细（每个 peer、web seed、NS scheduler 组/lane 的累计字节、速率、连接与状态，以及 libtorrent 的 session stats 和事件），直接 HTTP 请求的起止、每跳重定向/响应与状态重试事件，以及文件校验和错误。GeoIP 经 `ip2region` 的离线 CN 库匹配国内公网 IP 的省份、城市与运营商；IP 原样记录、不哈希，境外/私网/保留地址不附加 GeoIP。URL 会去掉凭据、查询串和片段。日志格式和读取限制见 [docs/matrix.md](docs/matrix.md) 与 `nodestone log inspect`。
+日志包含运行参数与生效配置、时间事件、每 50ms 一次总进度、每 100ms 一次引擎明细（每个 peer、web seed、NS scheduler 组/lane 的累计字节、速率、连接与状态，以及 libtorrent 的 session stats 和事件），直接 HTTP 请求的起止、每跳重定向/响应与状态重试事件，以及文件校验和错误。GeoIP 经 `ip2region` 的离线 CN 库匹配国内公网 IP 的省份、城市与运营商；IP 原样记录、不哈希，境外/私网/保留地址不附加 GeoIP。URL 会去掉凭据、查询串和片段。下载速度曲线由总量采样（`bytes_done` 的增量除以时间差）按 1 秒分桶取峰值得到，记录的 `speed_curves` 写入日志 footer；超过 600 个桶时自动合并相邻桶并加倍桶宽。`nodestone log inspect` 会按任务/矩阵 cell 打印曲线文本（`speed curve <key>`）与柱状图，`--json` 中位于 `speed_curves` 字段。非 `--quiet` 的 `download` 结束时也会在 stderr 打印一行曲线。
+
+日志格式和读取限制见 [docs/matrix.md](docs/matrix.md) 与 `nodestone log inspect`。
 
 ## 做种与 daemon 的工作方式
 

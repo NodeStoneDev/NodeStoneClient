@@ -78,6 +78,10 @@ group、entry 和 lane target。总量采样还携带 libtorrent 的 `session_st
 （`http_hop_start`、`http_redirect`、`http_response`、`http_retry`）；plain 引擎记录每次
 URL 请求、重试、每文件结果与超时。peers 为空时不会伪造连接事件；用
 `nodestone log inspect <FILE>` 可在本机流式读取并汇总，`--json` 输出机器可读结果。
+汇总按任务/矩阵 cell（ `cell#r<round>`，普通命令用命令名）同时给出下载速度曲线：
+每 1 秒一桶、取桶内最高瞬时速率，桶数超过 600 时合并相邻桶并把桶宽翻倍；文本模式打印
+`speed curve <key>` 行和柱状图，JSON 模式为 `speed_curves` 对象。同一曲线也会在日志
+footer 的 `speed_curves` 中保存一份，供缺少总量采样时回退使用。
 日志不上传；关闭时 Client 不启动采样线程、不加载 GeoIP 库，也不创建文件。
 
 ## 超时语义
