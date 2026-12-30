@@ -289,22 +289,18 @@ fn cmd_run_inner(
         ));
     }
     if log.is_logging() {
+        let cells: Vec<String> = matrix.cells.iter().map(|cell| cell.id()).collect();
         log.event(
             "matrix",
             "plan",
-            json!({
-                "torrent": corpus.torrenthash,
-                "name": corpus.label,
-                "rounds": settings.rounds,
-                "timeout_seconds": run_args.timeout,
-                "clean": settings.clean,
-                "stall_timeout_seconds": settings.stall_timeout_seconds,
-                "peers_enabled": peers_enabled,
-                "web_seeds_enabled": web_seeds_enabled,
-                "cells": matrix.cells.iter().map(|cell| cell.id()).collect::<Vec<_>>(),
-                "files": corpus.files.len(),
-                "total_bytes": corpus.files.iter().map(|f| f.size.max(0) as u64).sum::<u64>(),
-            }),
+            plan_event_fields(
+                &corpus,
+                &settings,
+                run_args.timeout,
+                peers_enabled,
+                web_seeds_enabled,
+                &cells,
+            ),
         );
     }
 
@@ -391,6 +387,29 @@ fn cmd_run_inner(
         println!("{}", report.speedups());
     }
     Ok(())
+}
+
+fn plan_event_fields(
+    corpus: &Corpus,
+    settings: &Settings,
+    timeout_seconds: u64,
+    peers_enabled: bool,
+    web_seeds_enabled: bool,
+    cells: &[String],
+) -> serde_json::Value {
+    json!({
+        "torrent": corpus.torrenthash,
+        "name": corpus.label,
+        "rounds": settings.rounds,
+        "timeout_seconds": timeout_seconds,
+        "clean": settings.clean,
+        "stall_timeout_seconds": settings.effective_stall_timeout_seconds(),
+        "peers_enabled": peers_enabled,
+        "web_seeds_enabled": web_seeds_enabled,
+        "cells": cells,
+        "files": corpus.files.len(),
+        "total_bytes": corpus.files.iter().map(|f| f.size.max(0) as u64).sum::<u64>(),
+    })
 }
 
 fn run_cell(
@@ -689,5 +708,33 @@ mod tests {
     fn truncate_keeps_the_tail() {
         assert_eq!(truncate("short", 10), "short");
         assert_eq!(truncate("abcdefghijkl", 8), "...hijkl");
+    }
+
+    fn plan_corpus() -> Corpus {
+        Corpus {
+            label: "test".to_string(),
+            torrenthash: "0".repeat(64),
+            torrent_file: PathBuf::from("test.torrent"),
+            files: Vec::new(),
+            sources: nodestone_matrix::source::SourceMap {
+                schemes: Vec::new(),
+                mirror_sources: Vec::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn plan_event_reports_the_effective_stall_timeout() {
+        let corpus = plan_corpus();
+        let cells = vec!["ns-32-origin".to_string()];
+        for (raw, expected) in [(0, 30), (-1, -1), (7, 7)] {
+            let settings = Settings {
+                stall_timeout_seconds: raw,
+                ..Settings::default()
+            };
+            assert_eq!(settings.effective_stall_timeout_seconds(), expected);
+            let fields = plan_event_fields(&corpus, &settings, 600, true, true, &cells);
+            assert_eq!(fields["stall_timeout_seconds"], expected, "raw {raw}");
+        }
     }
 }

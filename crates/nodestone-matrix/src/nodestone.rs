@@ -39,10 +39,11 @@ pub struct NsSetup {
     pub web_seeds: usize,
     /// Which delivery paths the torrent may use.
     pub filter: SourceFilter,
-    /// Payload-stall window handed to the SDK (0 = its own default of 30s,
-    /// negative disables the check). Only a diagnostic knob: a cell that
-    /// reports `no progress` can be re-run with a longer window to tell a slow
-    /// source apart from a dead one.
+    /// Payload-stall window (0 = its own default of 30s, negative disables the
+    /// check). Resolved with [`effective_stall_timeout_seconds`] before it is
+    /// handed to the SDK. Only a diagnostic knob: a cell that reports
+    /// `no progress` can be re-run with a longer window to tell a slow source
+    /// apart from a dead one.
     pub stall_timeout_seconds: i32,
     /// Trackers added to the SDK configuration (for private test swarms).
     pub extra_trackers: Vec<String>,
@@ -54,6 +55,30 @@ pub struct NsSetup {
     pub peers_enabled: bool,
     /// Allow web-seed downloads.
     pub web_seeds_enabled: bool,
+}
+
+/// Resolves the payload-stall window to the value the SDK actually receives.
+///
+/// The SDK treats `0` (and negative values) as "check disabled", while the
+/// matrix interface documents `0` / unset as the SDK default of 30 seconds.
+/// Keep that contract at the boundary: `0` becomes `30`; every other value,
+/// including negative values, is passed through unchanged.
+pub fn effective_stall_timeout_seconds(value: i32) -> i32 {
+    if value == 0 {
+        30
+    } else {
+        value
+    }
+}
+
+fn start_event_fields(setup: &NsSetup, timeout: Duration, files: usize) -> Value {
+    json!({
+        "peers_enabled": setup.peers_enabled,
+        "web_seeds_enabled": setup.web_seeds_enabled,
+        "stall_timeout_seconds": effective_stall_timeout_seconds(setup.stall_timeout_seconds),
+        "timeout_seconds": timeout.as_secs_f64(),
+        "files": files,
+    })
 }
 
 /// Translates the matrix filter into the client crate's equivalent.
@@ -84,20 +109,15 @@ pub fn run(
         "threads": setup.web_seeds,
         "filter": setup.filter.label(),
     })));
+    let stall_timeout_seconds = effective_stall_timeout_seconds(setup.stall_timeout_seconds);
+    let reachable = corpus.reachable(setup.filter);
     if diag.is_logging() {
         diag.event(
             "ns",
             "start",
-            json!({
-                "peers_enabled": setup.peers_enabled,
-                "web_seeds_enabled": setup.web_seeds_enabled,
-                "stall_timeout_seconds": setup.stall_timeout_seconds,
-                "timeout_seconds": timeout.as_secs_f64(),
-                "files": corpus.reachable(setup.filter).len(),
-            }),
+            start_event_fields(setup, timeout, reachable.len()),
         );
     }
-    let reachable = corpus.reachable(setup.filter);
     let skipped = corpus.len() - reachable.len();
     let total: u64 = reachable.files.iter().map(|f| f.size.max(0) as u64).sum();
 
@@ -122,7 +142,7 @@ pub fn run(
         enable_dht: Some(false),
         max_web_seed_connections: setup.web_seeds as i32,
         source_filter: to_core_filter(setup.filter),
-        stall_timeout_seconds: setup.stall_timeout_seconds,
+        stall_timeout_seconds,
         extra_trackers: setup.extra_trackers.clone(),
         proxy: setup.proxy.clone(),
         enable_peers: setup.peers_enabled,
@@ -494,4 +514,39 @@ pub fn describe_sdk(sdk_dir: Option<&Path>) -> Vec<(String, String)> {
                 .unwrap_or_else(|| "(from the build)".to_string()),
         ),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn setup(stall_timeout_seconds: i32) -> NsSetup {
+        NsSetup {
+            cache_dir: std::path::PathBuf::from("cache"),
+            download_dir: std::path::PathBuf::from("downloads"),
+            web_seeds: 1,
+            filter: SourceFilter::Both,
+            stall_timeout_seconds,
+            extra_trackers: Vec::new(),
+            proxy: ProxyConfig::default(),
+            providers: Vec::new(),
+            peers_enabled: true,
+            web_seeds_enabled: true,
+        }
+    }
+
+    #[test]
+    fn effective_stall_timeout_maps_zero_to_the_sdk_default() {
+        assert_eq!(effective_stall_timeout_seconds(0), 30);
+        assert_eq!(effective_stall_timeout_seconds(-1), -1);
+        assert_eq!(effective_stall_timeout_seconds(7), 7);
+    }
+
+    #[test]
+    fn ns_start_event_reports_the_effective_stall_timeout() {
+        for (raw, expected) in [(0, 30), (-1, -1), (7, 7)] {
+            let fields = start_event_fields(&setup(raw), Duration::from_secs(5), 2);
+            assert_eq!(fields["stall_timeout_seconds"], expected, "raw {raw}");
+        }
+    }
 }

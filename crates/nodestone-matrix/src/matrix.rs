@@ -98,6 +98,15 @@ pub struct Settings {
     pub web_seeds_enabled: bool,
 }
 
+impl Settings {
+    /// Payload-stall window actually handed to the SDK for `ns` cells:
+    /// `0` resolves to the SDK default of 30 seconds, negative values disable
+    /// the check, and positive values are kept as seconds.
+    pub fn effective_stall_timeout_seconds(&self) -> i32 {
+        crate::nodestone::effective_stall_timeout_seconds(self.stall_timeout_seconds)
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {

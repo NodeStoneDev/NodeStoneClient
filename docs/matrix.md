@@ -46,7 +46,9 @@ Tongstone 原仓库的矩阵功能已完整迁入本仓，原仓库保留为只�
 * `plain`：朴素并行 HTTP 下载（`ureq`），每线程按队列取文件，每个文件一条连接，不涉及
   BitTorrent，也不保留重试；URL 顺序与源过滤由 `SourceMap` 决定。
 * `ns`：NodeStoneSDK 引擎，按 `Options.max_web_seed_connections` 与 `source_filter` 配置。
-  `--stall-timeout` 透传到 SDK 的 `stall_timeout_seconds`。
+  `--stall-timeout` 未设或为 `0` 时，将 SDK 默认的 30 秒传给 SDK 的
+  `stall_timeout_seconds`；负值原样传递以禁用停滞检查，正值原样作为秒数传递。
+  矩阵计划与 `ns` 启动事件记录的是实际传给 SDK 的有效值。
 
 源映射按 NCP v0.12：`SourceMap` 只从 torrent 的 `info["ns-schemes"]` 读取 origin 的
 scheme（缺省等价于 `https`），不再读取 v0.11 的 `info["ns-mirrors"]`。镜像表来自
