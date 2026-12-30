@@ -360,6 +360,17 @@ fn cmd_download_inner(cli: &Cli, args: &DownloadArgs, log: &LogSession) -> Resul
     if let Some(sampler) = sampler {
         sampler.stop();
     }
+    if logging {
+        // A download can finish before the 50 ms sampler ticks; record the
+        // final snapshot so the log and its speed curve never miss the task.
+        if let Some(recorder) = log.recorder() {
+            let snapshot = state
+                .lock()
+                .map(|value| value.clone())
+                .unwrap_or(Value::Null);
+            recorder.totals_sample(&json!({"command": "download"}), snapshot);
+        }
+    }
     line.borrow_mut().finish(&format!(
         "downloaded {} files ({}), {} failed",
         outcome.ok_count(),

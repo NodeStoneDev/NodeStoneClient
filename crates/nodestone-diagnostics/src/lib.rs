@@ -311,6 +311,13 @@ impl Recorder {
         }
     }
 
+    /// Records one totals snapshot outside the sampler thread, for example the
+    /// final progress snapshot after a short download that ended before the
+    /// sampler produced a tick. The snapshot also feeds the speed curve.
+    pub fn totals_sample(&self, context: &Value, payload: Value) {
+        self.sample("totals", context, "totals", payload);
+    }
+
     /// Starts a 20 Hz totals / 10 Hz detail sampler using the supplied
     /// closures. Each record carries `context` fields (for example a cell id).
     pub fn start_sampler<T, D>(
