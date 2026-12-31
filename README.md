@@ -27,18 +27,21 @@ crates/
 
 ## 构建
 
-需要 Rust ≥ 1.89、CMake/Ninja、C++17 工具链，以及用 `scripts/fetch-libtorrent.sh` 构建的共享 libtorrent 2.x（连同 Boost、OpenSSL、SQLite、zlib）。客户端的 CI 与发布工作流已包含三平台完整命令，见 `.github/workflows/ci.yml`、`.github/workflows/release.yml`。
+需要 Rust ≥ 1.89、CMake/Ninja、C++17 工具链，以及用 SDK 的 `scripts/fetch-libtorrent.sh` 构建、按级别 2 裁剪并写入 trim stamp 的共享 libtorrent 2.x（连同 Boost、OpenSSL、SQLite、zlib）。客户端的 CI 与发布工作流已包含三平台完整命令，见 `.github/workflows/ci.yml`、`.github/workflows/release.yml`。
 
 ```bash
 # 1. 准备固定版本的 NodeStoneSDK 源码与 libtorrent（这里以 Linux 为例）
 git clone https://github.com/NodeStoneDev/NodeStoneSDK
 git -C NodeStoneSDK checkout 19bf2786733c27db8c3433ad1b0cb37981f19ef3
 bash NodeStoneSDK/scripts/fetch-libtorrent.sh /tmp/libtorrent-ns
+LT_TRIM_CMAKE=($(bash NodeStoneSDK/scripts/libtorrent-trim.sh cmake-args 2))
 cmake -S /tmp/libtorrent-ns -B /tmp/libtorrent-build -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/tmp/lt-install \
   -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=ON \
-  -Dwebtorrent=OFF -Dbuild_tests=OFF -Dbuild_examples=OFF -Dbuild_tools=OFF -Dpython-bindings=OFF
+  -Dwebtorrent=OFF -Dbuild_tests=OFF -Dbuild_examples=OFF -Dbuild_tools=OFF -Dpython-bindings=OFF \
+  ${LT_TRIM_CMAKE[@]}
 cmake --build /tmp/libtorrent-build && cmake --install /tmp/libtorrent-build
+bash NodeStoneSDK/scripts/libtorrent-trim.sh stamp /tmp/lt-install 2
 
 # 2. 构建与测试客户端
 export NODESTONE_LIBTORRENT_PREFIX=/tmp/lt-install

@@ -75,6 +75,7 @@ jobs:
           LT_BUILD="$RUNNER_TEMP/libtorrent-build"
           LT_PREFIX="$RUNNER_TEMP/lt-install"
           bash ../NodeStoneSDK/scripts/fetch-libtorrent.sh "$LT_SRC"
+          LT_TRIM_CMAKE=($(bash ../NodeStoneSDK/scripts/libtorrent-trim.sh cmake-args 2))
           cmake -S "$LT_SRC" -B "$LT_BUILD" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_INSTALL_PREFIX="$LT_PREFIX" \
@@ -84,9 +85,13 @@ jobs:
             -Dbuild_tests=OFF \
             -Dbuild_examples=OFF \
             -Dbuild_tools=OFF \
-            -Dpython-bindings=OFF
+            -Dpython-bindings=OFF ${LT_TRIM_CMAKE[@]}
           cmake --build "$LT_BUILD"
           cmake --install "$LT_BUILD"
+          bash ../NodeStoneSDK/scripts/libtorrent-trim.sh stamp "$LT_PREFIX" 2
+          SYS_PREFIX="$RUNNER_TEMP/lt-sys-prefix"
+          bash ../NodeStoneSDK/scripts/stage-sys-prefix.sh "$LT_PREFIX" "$SYS_PREFIX" /usr/include /usr/include
+          echo "NODESTONE_LIBTORRENT_NS_PREFIX=$SYS_PREFIX" >> "$GITHUB_ENV"
           {
             echo "NODESTONE_LIBTORRENT_PREFIX=$LT_PREFIX"
             echo "RUSTFLAGS=-L native=$LT_PREFIX/lib -C link-arg=-Wl,-rpath,$LT_PREFIX/lib"
@@ -152,6 +157,7 @@ jobs:
           LT_BUILD="$RUNNER_TEMP/libtorrent-build"
           LT_PREFIX_WIN="$(cygpath -m "$RUNNER_TEMP")/lt-install"
           bash ../NodeStoneSDK/scripts/fetch-libtorrent.sh "$LT_SRC"
+          LT_TRIM_CMAKE=($(bash ../NodeStoneSDK/scripts/libtorrent-trim.sh cmake-args 2))
           cmake -S "$(cygpath -m "$LT_SRC")" -B "$(cygpath -m "$LT_BUILD")" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_INSTALL_PREFIX="$LT_PREFIX_WIN" \
@@ -161,9 +167,14 @@ jobs:
             -Dbuild_tests=OFF \
             -Dbuild_examples=OFF \
             -Dbuild_tools=OFF \
-            -Dpython-bindings=OFF
+            -Dpython-bindings=OFF ${LT_TRIM_CMAKE[@]}
           cmake --build "$(cygpath -m "$LT_BUILD")"
           cmake --install "$(cygpath -m "$LT_BUILD")"
+          bash ../NodeStoneSDK/scripts/libtorrent-trim.sh stamp "$LT_PREFIX_WIN" 2
+          SYS_PREFIX_WIN="$(cygpath -m "$RUNNER_TEMP")/lt-sys-prefix"
+          SYS_PREFIX="$(cygpath -u "$SYS_PREFIX_WIN")"
+          bash ../NodeStoneSDK/scripts/stage-sys-prefix.sh "$(cygpath -u "$LT_PREFIX_WIN")" "$SYS_PREFIX" "$MINGW_PREFIX" "$MINGW_PREFIX"
+          echo "NODESTONE_LIBTORRENT_NS_PREFIX=$SYS_PREFIX_WIN" >> "$GITHUB_ENV"
           {
             echo "NODESTONE_LIBTORRENT_PREFIX=$LT_PREFIX_WIN"
             echo "NODESTONE_BOOST_PREFIX=$(cygpath -m "$MINGW_PREFIX")"
@@ -224,6 +235,7 @@ jobs:
           LT_BUILD="$RUNNER_TEMP/libtorrent-build"
           LT_PREFIX="$RUNNER_TEMP/lt-install"
           bash ../NodeStoneSDK/scripts/fetch-libtorrent.sh "$LT_SRC"
+          LT_TRIM_CMAKE=($(bash ../NodeStoneSDK/scripts/libtorrent-trim.sh cmake-args 2))
           cmake -S "$LT_SRC" -B "$LT_BUILD" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_INSTALL_PREFIX="$LT_PREFIX" \
@@ -233,9 +245,13 @@ jobs:
             -Dbuild_tests=OFF \
             -Dbuild_examples=OFF \
             -Dbuild_tools=OFF \
-            -Dpython-bindings=OFF
+            -Dpython-bindings=OFF ${LT_TRIM_CMAKE[@]}
           cmake --build "$LT_BUILD"
           cmake --install "$LT_BUILD"
+          bash ../NodeStoneSDK/scripts/libtorrent-trim.sh stamp "$LT_PREFIX" 2
+          SYS_PREFIX="$RUNNER_TEMP/lt-sys-prefix"
+          bash ../NodeStoneSDK/scripts/stage-sys-prefix.sh "$LT_PREFIX" "$SYS_PREFIX" "$(brew --prefix boost)" "$(brew --prefix openssl@3)"
+          echo "NODESTONE_LIBTORRENT_NS_PREFIX=$SYS_PREFIX" >> "$GITHUB_ENV"
           {
             echo "NODESTONE_LIBTORRENT_PREFIX=$LT_PREFIX"
             echo "NODESTONE_BOOST_PREFIX=$(brew --prefix boost)"
