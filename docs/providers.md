@@ -5,11 +5,11 @@ NodeStoneClient 按 NCP v0.12 的 provider 模型获取清单。一个 `Client` 
 
 ## 默认行为
 
-没有配置时只使用 Compass 官方 provider：
+没有配置时使用 Compass 官方的四个 provider，每个命名空间一条，字段值相同：
 
 | 字段 | 默认值 |
 | --- | --- |
-| `namespace` | `minecraft` |
+| `namespace` | `minecraft`、`modloader_fabric`、`modloader_forge`、`modloader_neoforge` |
 | `urls` | `["https://compass.nodest.one"]` |
 | `keys` | 官方 Compass minisign 公钥 `RWSDsxUzF3dwx5sVM6sxlIE1S2HzTJtaOtEOSKQiX6ArWc7u3hcDcaTk` |
 | `allow_legacy_signatures` | `false`（拒绝 legacy `Ed` 签名） |
@@ -21,7 +21,7 @@ NodeStoneClient 按 NCP v0.12 的 provider 模型获取清单。一个 `Client` 
 3. 数据目录下的 `providers.json`（Windows 为 `%LOCALAPPDATA%\NodeStone\providers.json`，
    Unix 为 `$XDG_DATA_HOME/nodestone/providers.json` 或 `~/.local/share/nodestone/providers.json`，
    可用 `NODESTONE_DATA_DIR` 覆盖）；该文件存在时必须合法；
-4. 以上都没有时使用内置的官方 `minecraft` provider。
+4. 以上都没有时使用内置的四个官方 provider（见上表）。
 
 `nodestone version` 会打印最终生效的 provider 命名空间与根地址。
 
@@ -65,6 +65,10 @@ NodeStoneClient 按 NCP v0.12 的 provider 模型获取清单。一个 `Client` 
 
 配置使用严格解析：未知字段、重复命名空间、空列表、不支持的命名空间都是错误，CLI
 以退出码 `2` 结束并在 stderr 给出具体字段。
+
+## 命名空间在命令里的体现
+
+`list` 的表格与 `--json` 输出都带 `namespace` 字段，`--namespace <NAME>` 只列一个命名空间，TUI 的过滤框同样匹配命名空间。`download`、`seed` 按种子名或哈希解析，不需要指定命名空间。`daemon` 的默认目标仍是最新的 `*-full` 种子（即原版）；modloader 种子名形如 `fabric-1.20-0.20.1`，没有 `*-full`，要用 `--name` 指定单个或 `--all` 全量做种，`--namespace` 可先把范围限定到某个命名空间。
 
 ## 生效范围
 

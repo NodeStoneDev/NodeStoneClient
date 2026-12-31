@@ -22,7 +22,7 @@ on:
           - macos-arm64
           - macos-x86_64
       sdk_ref:
-        description: "NodeStoneSDK ref to build against (default: 837de43ecbef98688926733e98d168edb0e3faca)"
+        description: "NodeStoneSDK ref to build against (default: 19bf2786733c27db8c3433ad1b0cb37981f19ef3)"
         required: false
         type: string
 
@@ -44,7 +44,7 @@ jobs:
         working-directory: client
     env:
       RUST_TARGET: aarch64-unknown-linux-gnu
-      SDK_REF: 837de43ecbef98688926733e98d168edb0e3faca
+      SDK_REF: 19bf2786733c27db8c3433ad1b0cb37981f19ef3
     steps:
       - name: Checkout client
         uses: actions/checkout@v4
@@ -79,6 +79,7 @@ jobs:
           LT_BUILD="$RUNNER_TEMP/libtorrent-build"
           LT_PREFIX="$RUNNER_TEMP/lt-install"
           bash ../NodeStoneSDK/scripts/fetch-libtorrent.sh "$LT_SRC"
+          LT_TRIM_CMAKE=($(bash ../NodeStoneSDK/scripts/libtorrent-trim.sh cmake-args 2))
           cmake -S "$LT_SRC" -B "$LT_BUILD" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_INSTALL_PREFIX="$LT_PREFIX" \
@@ -88,9 +89,13 @@ jobs:
             -Dbuild_tests=OFF \
             -Dbuild_examples=OFF \
             -Dbuild_tools=OFF \
-            -Dpython-bindings=OFF
+            -Dpython-bindings=OFF ${LT_TRIM_CMAKE[@]}
           cmake --build "$LT_BUILD"
           cmake --install "$LT_BUILD"
+          bash ../NodeStoneSDK/scripts/libtorrent-trim.sh stamp "$LT_PREFIX" 2
+          SYS_PREFIX="$RUNNER_TEMP/lt-sys-prefix"
+          bash ../NodeStoneSDK/scripts/stage-sys-prefix.sh "$LT_PREFIX" "$SYS_PREFIX" /usr/include /usr/include
+          echo "NODESTONE_LIBTORRENT_NS_PREFIX=$SYS_PREFIX" >> "$GITHUB_ENV"
           {
             echo "NODESTONE_LIBTORRENT_PREFIX=$LT_PREFIX"
             echo "RUSTFLAGS=-L native=$LT_PREFIX/lib -C link-arg=-Wl,-rpath,$LT_PREFIX/lib"
@@ -123,7 +128,7 @@ jobs:
         working-directory: client
     env:
       RUST_TARGET: aarch64-apple-darwin
-      SDK_REF: 837de43ecbef98688926733e98d168edb0e3faca
+      SDK_REF: 19bf2786733c27db8c3433ad1b0cb37981f19ef3
       HOMEBREW_NO_AUTO_UPDATE: "1"
       HOMEBREW_NO_INSTALL_CLEANUP: "1"
     steps:
@@ -157,6 +162,7 @@ jobs:
           LT_BUILD="$RUNNER_TEMP/libtorrent-build"
           LT_PREFIX="$RUNNER_TEMP/lt-install"
           bash ../NodeStoneSDK/scripts/fetch-libtorrent.sh "$LT_SRC"
+          LT_TRIM_CMAKE=($(bash ../NodeStoneSDK/scripts/libtorrent-trim.sh cmake-args 2))
           cmake -S "$LT_SRC" -B "$LT_BUILD" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_INSTALL_PREFIX="$LT_PREFIX" \
@@ -166,9 +172,13 @@ jobs:
             -Dbuild_tests=OFF \
             -Dbuild_examples=OFF \
             -Dbuild_tools=OFF \
-            -Dpython-bindings=OFF
+            -Dpython-bindings=OFF ${LT_TRIM_CMAKE[@]}
           cmake --build "$LT_BUILD"
           cmake --install "$LT_BUILD"
+          bash ../NodeStoneSDK/scripts/libtorrent-trim.sh stamp "$LT_PREFIX" 2
+          SYS_PREFIX="$RUNNER_TEMP/lt-sys-prefix"
+          bash ../NodeStoneSDK/scripts/stage-sys-prefix.sh "$LT_PREFIX" "$SYS_PREFIX" "$(brew --prefix boost)" "$(brew --prefix openssl@3)"
+          echo "NODESTONE_LIBTORRENT_NS_PREFIX=$SYS_PREFIX" >> "$GITHUB_ENV"
           {
             echo "NODESTONE_LIBTORRENT_PREFIX=$LT_PREFIX"
             echo "NODESTONE_BOOST_PREFIX=$(brew --prefix boost)"
@@ -203,7 +213,7 @@ jobs:
         working-directory: client
     env:
       RUST_TARGET: x86_64-apple-darwin
-      SDK_REF: 837de43ecbef98688926733e98d168edb0e3faca
+      SDK_REF: 19bf2786733c27db8c3433ad1b0cb37981f19ef3
       HOMEBREW_NO_AUTO_UPDATE: "1"
       HOMEBREW_NO_INSTALL_CLEANUP: "1"
     steps:
@@ -237,6 +247,7 @@ jobs:
           LT_BUILD="$RUNNER_TEMP/libtorrent-build"
           LT_PREFIX="$RUNNER_TEMP/lt-install"
           bash ../NodeStoneSDK/scripts/fetch-libtorrent.sh "$LT_SRC"
+          LT_TRIM_CMAKE=($(bash ../NodeStoneSDK/scripts/libtorrent-trim.sh cmake-args 2))
           cmake -S "$LT_SRC" -B "$LT_BUILD" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_INSTALL_PREFIX="$LT_PREFIX" \
@@ -246,9 +257,13 @@ jobs:
             -Dbuild_tests=OFF \
             -Dbuild_examples=OFF \
             -Dbuild_tools=OFF \
-            -Dpython-bindings=OFF
+            -Dpython-bindings=OFF ${LT_TRIM_CMAKE[@]}
           cmake --build "$LT_BUILD"
           cmake --install "$LT_BUILD"
+          bash ../NodeStoneSDK/scripts/libtorrent-trim.sh stamp "$LT_PREFIX" 2
+          SYS_PREFIX="$RUNNER_TEMP/lt-sys-prefix"
+          bash ../NodeStoneSDK/scripts/stage-sys-prefix.sh "$LT_PREFIX" "$SYS_PREFIX" "$(brew --prefix boost)" "$(brew --prefix openssl@3)"
+          echo "NODESTONE_LIBTORRENT_NS_PREFIX=$SYS_PREFIX" >> "$GITHUB_ENV"
           {
             echo "NODESTONE_LIBTORRENT_PREFIX=$LT_PREFIX"
             echo "NODESTONE_BOOST_PREFIX=$(brew --prefix boost)"

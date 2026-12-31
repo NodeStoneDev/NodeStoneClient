@@ -4,12 +4,12 @@
 //! Provider configuration.
 //!
 //! A Nodestone v0.12 client serves one `Client` over every namespace it is
-//! configured for. The built-in list is the public Compass provider for
-//! `minecraft`; a JSON file can replace it with one entry per namespace the
-//! client supports (`minecraft`, `modloader_fabric`, `modloader_forge`,
-//! `modloader_neoforge`). Only the basic modloader namespaces are in scope for
-//! the client: their seeds (installers) are served, long-tail modloader
-//! versions are not.
+//! configured for. The built-in list is the four public Compass providers:
+//! `minecraft`, `modloader_fabric`, `modloader_forge` and
+//! `modloader_neoforge`. A JSON file can replace it with any subset (or a
+//! mirror) of the namespaces the client supports. Only the basic modloader
+//! namespaces are in scope for the client: their seeds (installers) are
+//! served, long-tail modloader versions are not.
 //!
 //! The file format is deliberately tiny and strict, so typos in a provider
 //! root or namespace fail before any network request:
@@ -78,9 +78,10 @@ struct ProviderEntry {
     allow_legacy_signatures: bool,
 }
 
-/// The providers used when no configuration file exists.
+/// The providers used when no configuration file exists: every official
+/// Compass namespace, in the SDK's canonical order (`minecraft` first).
 pub fn default_providers() -> Vec<Provider> {
-    vec![Provider::minecraft()]
+    Provider::official()
 }
 
 /// Reads and validates a provider configuration file.
@@ -242,7 +243,7 @@ mod tests {
     }
 
     #[test]
-    fn official_defaults_match_the_sdk_minecraft_provider() {
+    fn official_defaults_match_the_sdk_providers() {
         let providers = parse(
             r#"{
                 "providers": [
@@ -253,6 +254,12 @@ mod tests {
         .unwrap();
         assert_eq!(providers, vec![Provider::minecraft()]);
         assert_eq!(OFFICIAL_MINISIGN_KEY, Provider::minecraft().keys[0]);
+
+        let defaults = default_providers();
+        assert_eq!(defaults, Provider::official());
+        let namespaces: Vec<&str> = defaults.iter().map(|p| p.namespace.as_str()).collect();
+        assert_eq!(namespaces, SUPPORTED_NAMESPACES);
+        assert!(defaults.iter().all(|p| p.keys == [OFFICIAL_MINISIGN_KEY]));
     }
 
     #[test]
