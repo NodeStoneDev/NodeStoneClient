@@ -650,6 +650,7 @@ mod tests {
 
     fn listing(name: &str, hash: &str) -> nodestone_core::TorrentListing {
         nodestone_core::TorrentListing {
+            namespace: "minecraft".to_string(),
             torrenthash: hash.to_string(),
             name: name.to_string(),
             delivery_kind: "webseed".to_string(),

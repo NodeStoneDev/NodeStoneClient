@@ -75,6 +75,9 @@ fn cmd_list(cli: &Cli, args: &ListArgs) -> Result<i32> {
         client.refresh_manifest()?;
     }
     let mut listings = client.list_torrents()?;
+    if let Some(namespace) = &args.namespace {
+        listings.retain(|l| l.namespace == *namespace);
+    }
     if let Some(filter) = &args.filter {
         listings.retain(|l| l.name.contains(filter.as_str()));
     }
@@ -89,6 +92,7 @@ fn cmd_list(cli: &Cli, args: &ListArgs) -> Result<i32> {
         .map(|l| {
             vec![
                 short_hash(&l.torrenthash),
+                l.namespace.clone(),
                 l.name.clone(),
                 l.delivery_kind.clone(),
                 if l.total_size >= 0 {
@@ -99,7 +103,7 @@ fn cmd_list(cli: &Cli, args: &ListArgs) -> Result<i32> {
             ]
         })
         .collect();
-    output::table(&["HASH", "NAME", "DELIVERY", "SIZE"], &rows);
+    output::table(&["HASH", "NAMESPACE", "NAME", "DELIVERY", "SIZE"], &rows);
     Ok(0)
 }
 
@@ -772,7 +776,12 @@ fn cmd_daemon(cli: &Cli, args: &DaemonArgs) -> Result<i32> {
         }
 
         let listings = client.list_torrents()?;
-        let targets = select_targets(&listings, args.name.as_deref(), args.all);
+        let targets = select_targets(
+            &listings,
+            args.namespace.as_deref(),
+            args.name.as_deref(),
+            args.all,
+        );
         if targets.is_empty() {
             eprintln!("no torrent matched the daemon target");
         }
@@ -917,21 +926,28 @@ fn daemon_seed_one(
 }
 
 /// Which listings the daemon should serve: a named one, every advertised
-/// torrent when `all` is set, or (default) just the newest `*-full`.
+/// torrent when `all` is set, or (default) just the newest `*-full` seed in
+/// the selected namespaces. Modloader seeds have no `*-full` variant, so a
+/// modloader namespace needs `--name` or `--all`.
 fn select_targets<'a>(
     listings: &'a [TorrentListing],
+    namespace: Option<&str>,
     name: Option<&str>,
     all: bool,
 ) -> Vec<&'a TorrentListing> {
+    let listings: Vec<&'a TorrentListing> = listings
+        .iter()
+        .filter(|l| namespace.is_none_or(|want| l.namespace == want))
+        .collect();
     if let Some(want) = name {
-        return listings.iter().filter(|l| l.name == want).collect();
+        return listings.into_iter().filter(|l| l.name == want).collect();
     }
     if all {
-        return listings.iter().collect();
+        return listings;
     }
     // Default: the highest "minecraft-<version>-full" by simple name sort.
     let mut fulls: Vec<&TorrentListing> = listings
-        .iter()
+        .into_iter()
         .filter(|l| l.name.ends_with("-full"))
         .collect();
     fulls.sort_by(|a, b| a.name.cmp(&b.name));

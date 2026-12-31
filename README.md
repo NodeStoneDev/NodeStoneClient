@@ -10,7 +10,7 @@ NodeStone 生态的 Minecraft Java 版下载 / 做种客户端。0.5 起直接�
 
 * **多源聚合下载**：经由 NodeStoneSDK 的魔改 libtorrent，同一文件同时从 Mojang 官方源与 BMCLAPI 等镜像 WebSeed 并发拉取。
 * **BitTorrent v2 做种**：把已下载的版本目录直接作为 v2 种子做种，向 DHT / PEX / tracker 宣告，成为生态里的 seeder；fastresume 带文件指纹校验。
-* **清单自动更新**：`daemon` 周期性刷新配置的 provider 清单（Minisign 验签），发现新版本自动下载并加入做种集。默认只有 Compass 官方 `minecraft` 命名空间；可配置 `modloader_fabric` / `modloader_forge` / `modloader_neoforge` 基础命名空间，见 [docs/providers.md](docs/providers.md)。
+* **清单自动更新**：`daemon` 周期性刷新配置的 provider 清单（Minisign 验签），发现新版本自动下载并加入做种集。默认使用 Compass 官方的四个命名空间：`minecraft`、`modloader_fabric`、`modloader_forge`、`modloader_neoforge`，一个客户端同时服务原版与 Fabric / Forge / NeoForge 的加载器文件；`--provider-config` 可换成自定义子集或镜像，见 [docs/providers.md](docs/providers.md)。
 * **崩溃/重启可恢复**：SDK 不跨会话保留种子，客户端自己把做种集持久化到 `state.json`，daemon 启动时重新挂载；清单缓存与每日上传预算落在 SQLite 缓存。
 * **轻量、可移植的核心**：本仓直接依赖 SDK 的 `nodestone-core`，不经过 C ABI；CLI 只是命令行前端与 daemon，后续可被 Desktop / WebUI 直接依赖。
 * **吞吐矩阵**：内置 `nodestone matrix` 基准（自 Tongstone 移植），对比 plain HTTP 与 NodeStoneSDK 多源引擎在不同并发度 / 源过滤下的吞吐，见 [docs/matrix.md](docs/matrix.md)。
@@ -23,7 +23,7 @@ crates/
 └── nodestone-cli    # clap 命令行前端、daemon 与状态持久化
 ```
 
-`Cargo.toml` 的 `nodestone-core` 固定到 SDK 提交 `837de43`，并与 `.github/native-tag` 同步。SDK 的 core 与引擎构建参数在 [NodeStoneSDK](https://github.com/NodeStoneDev/NodeStoneSDK) 仓库的 `docs/` 中维护。
+`Cargo.toml` 的 `nodestone-core` 固定到 SDK 提交 `19bf278`，并与 `.github/native-tag` 同步。SDK 的 core 与引擎构建参数在 [NodeStoneSDK](https://github.com/NodeStoneDev/NodeStoneSDK) 仓库的 `docs/` 中维护。
 
 ## 构建
 
@@ -32,7 +32,7 @@ crates/
 ```bash
 # 1. 准备固定版本的 NodeStoneSDK 源码与 libtorrent（这里以 Linux 为例）
 git clone https://github.com/NodeStoneDev/NodeStoneSDK
-git -C NodeStoneSDK checkout 837de43ecbef98688926733e98d168edb0e3faca
+git -C NodeStoneSDK checkout 19bf2786733c27db8c3433ad1b0cb37981f19ef3
 bash NodeStoneSDK/scripts/fetch-libtorrent.sh /tmp/libtorrent-ns
 cmake -S /tmp/libtorrent-ns -B /tmp/libtorrent-build -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/tmp/lt-install \
@@ -51,7 +51,7 @@ cargo test --workspace
 * **Linux**：用系统 C 链接器即可；发布包要求 glibc ≥ 2.35。本地构建/测试时 `RUSTFLAGS` 的 rpath 用于找到 libtorrent；发布包会把 libtorrent 等非系统运行时闭包放在 `nodestone` 旁。
 * **macOS**：需要 Xcode Command Line Tools；发布包为 arm64（macOS 15 构建，ad-hoc 签名、未公证），包内 dylib 闭包与可执行文件同目录，通过 `@executable_path` 解析。
 * **Windows**：使用 MSYS2 UCRT64 的 `gcc` 与 `x86_64-pc-windows-gnu` Rust 工具链；引擎构建脚本会把 libtorrent、OpenSSL 与 MinGW 运行时 DLL 复制到目标产物旁。示例：`export NODESTONE_LIBTORRENT_PREFIX=C:/path/to/lt-install; export NODESTONE_BOOST_PREFIX=C:/msys64/ucrt64; export NODESTONE_OPENSSL_PREFIX=C:/msys64/ucrt64`。
-* 依赖的 SDK 由 Cargo 按固定提交拉取；`.github/native-tag`（当前 `837de43`）与 `Cargo.toml`/`Cargo.lock` 必须保持一致。开发时也可以 `workflow_dispatch` 的 `sdk_ref` 临时指定同一提交。
+* 依赖的 SDK 由 Cargo 按固定提交拉取；`.github/native-tag`（当前 `19bf278`）与 `Cargo.toml`/`Cargo.lock` 必须保持一致。开发时也可以 `workflow_dispatch` 的 `sdk_ref` 临时指定同一提交。
 
 ### 发布包内容（0.5.4）
 
@@ -69,6 +69,7 @@ nodestone version                       # SDK / NCP / libtorrent 版本与目录
 nodestone manifest                      # 拉取并验签清单，打印 revision 与种子数
 nodestone list                          # 列出清单里的种子
 nodestone list --filter 1.0 --json      # 过滤 / JSON 输出
+nodestone list --namespace modloader_fabric  # 只看某个命名空间的种子
 
 nodestone download minecraft-1.0-full              # 下载某版本全部文件
 nodestone download minecraft-1.0-full --meta-only  # 只解析元数据
@@ -91,6 +92,7 @@ nodestone daemon --once                 # 只跑一轮（测试 / cron）
 nodestone daemon --all                  # 做种清单里所有 torrent（全量 seeder）
 nodestone daemon --all --no-download    # 只做种本地已有的文件
 nodestone daemon --name minecraft-1.0-full --refresh-interval 300 --no-download
+nodestone daemon --namespace modloader_fabric --all   # 做种该命名空间全部种子（modloader 种子没有 *-full，需 --name 或 --all）
 
 # 交互式终端界面（nvim 风格：TREE / DETAIL 双栏、模式状态行、补全菜单）
 nodestone tui                                  # 别名：nodestone ui
@@ -112,7 +114,7 @@ nodestone matrix run minecraft-1.0-full --engine ns --peers off --web-seeds on -
 
 全局选项：`--cache-dir`、`--download-dir`、`--state-file`、`--provider-config <FILE>`（或 `NODESTONE_PROVIDER_CONFIG`）、`--tracker <URL>`（可重复，追加到每个种子）、`-q/--quiet`。
 
-provider 配置：默认只使用 Compass 官方 `minecraft` provider；`--provider-config` 可换成多命名空间列表（`minecraft`、`modloader_fabric`、`modloader_forge`、`modloader_neoforge`），文件格式、默认值、校验规则与示例见 [docs/providers.md](docs/providers.md)。不传该选项时若数据目录下存在 `providers.json` 会自动读取。
+provider 配置：默认使用 Compass 官方的四个命名空间（`minecraft`、`modloader_fabric`、`modloader_forge`、`modloader_neoforge`）；`--provider-config` 可换成自定义子集或镜像，文件格式、默认值、校验规则与示例见 [docs/providers.md](docs/providers.md)。不传该选项时若数据目录下存在 `providers.json` 会自动读取。
 
 数据目录默认：Windows 为 `%LOCALAPPDATA%\NodeStone`，Unix 为 `$XDG_DATA_HOME/nodestone` 或 `~/.local/share/nodestone`；可用 `NODESTONE_DATA_DIR` 覆盖。内含 `cache/`、`downloads/`、`state.json`、`settings.json` 和 `logs/`。`matrix` 另接受 `--work-dir`（环境变量 `NODESTONE_MATRIX_WORK`，默认 `nodestone-matrix-work`）和 `--json`；`--stall-timeout` 为 0 使用 SDK 默认 30 秒，负值禁用，正值表示秒数。完整选项与超时语义见 [docs/matrix.md](docs/matrix.md)。
 
@@ -165,7 +167,7 @@ provider 配置：默认只使用 Compass 官方 `minecraft` provider；`--provi
 
 ## CI / 发布
 
-* `.github/native-tag`：配套 NodeStoneSDK 提交，内容为 `837de43ecbef98688926733e98d168edb0e3faca`；`ci.yml`、`platform-tests.yml` 与 `release.yml` 的 SDK checkout 默认都用它；`Cargo.toml` 的 `nodestone-core` git rev 与 `Cargo.lock` 保持一致。下一次发布 SDK native tag 后再切换回 tag。
+* `.github/native-tag`：配套 NodeStoneSDK 提交，内容为 `19bf2786733c27db8c3433ad1b0cb37981f19ef3`；`ci.yml`、`platform-tests.yml` 与 `release.yml` 的 SDK checkout 默认都用它；`Cargo.toml` 的 `nodestone-core` git rev 与 `Cargo.lock` 保持一致。下一次发布 SDK native tag 后再切换回 tag。
 * `.github/workflows/ci.yml`：每次 push/PR 在 Linux x86_64（ubuntu-22.04）、Windows x86_64（UCRT64）、macOS arm64（macos-15）上从源码构建固定版本 libtorrent，运行 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings` 与 `cargo test --workspace --locked`。CI 不访问外部网络、不跑发布门。
 * `.github/workflows/platform-tests.yml`：仅手动触发，可选 `linux-arm64` / `macos-arm64` / `macos-x86_64` / `all`，执行同样的构建、lint 与测试；用于验证未纳入日常 CI 的架构。
 * `.github/workflows/release.yml`：推送 `v*` tag 时构建并发布四份 CLI 归档（见上）；`workflow_dispatch` 不填 `release_tag` 时只做构建与运行冒烟（dry-run），不创建 release。各 job 对同一 GitHub Release 并发安全地 `gh release view || gh release create --prerelease` 后 `gh release upload --clobber` 自己的归档与 `.sha256`。
