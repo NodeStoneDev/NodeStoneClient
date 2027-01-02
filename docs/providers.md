@@ -68,7 +68,7 @@ NodeStoneClient 按 NCP v0.12 的 provider 模型获取清单。一个 `Client` 
 
 ## 命名空间在命令里的体现
 
-`list` 的表格与 `--json` 输出都带 `namespace` 字段，`--namespace <NAME>` 只列一个命名空间，TUI 的过滤框同样匹配命名空间。`download`、`seed` 按种子名或哈希解析，不需要指定命名空间。`daemon` 的默认目标仍是最新的 `*-full` 种子（即原版）；modloader 种子名形如 `fabric-1.20-0.20.1`，没有 `*-full`，要用 `--name` 指定单个或 `--all` 全量做种，`--namespace` 可先把范围限定到某个命名空间。
+`list` 的表格与 `--json` 输出都带 `namespace` 字段，`--namespace <NAME>` 只列一个命名空间，TUI 的过滤框同样匹配命名空间。`download`、`seed` 按种子名或哈希解析，不需要指定命名空间。`daemon` 启动参数 `--seed`（可重复，`all` 表示清单里所有可做种种子）、`--auto-seed <预设>`（按预设入窗）与 `--namespace <NAME>`（只收窄 `--seed all` 的范围）都作用于本进程的做种规格，不写回 `settings.json`；auto-seed 只考虑与预设 `namespace` 相同的清单条目。现役原版种子名是 `minecraft-<版本>-release`（旧名 `*-full` 仍可用），modloader 种子名形如 `fabric-1.21.4-0.20.1`。
 
 ## 生效范围
 

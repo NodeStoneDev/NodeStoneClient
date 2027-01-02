@@ -1,6 +1,6 @@
 # NodeStone Client daemon 架构
 
-状态：0.6.0 设计定稿（2027-01-01）。本文是 daemon 化改造的唯一依据，替代旧的「每个命令各自 `Client::open`」模型。
+状态：0.6.0 已按本文实现（2027-01-02 对照代码核对），`0.6.0-pre.1` 待发布。本文是 daemon 化改造的依据，替代旧的「每个命令各自 `Client::open`」模型；§9 的迁移步骤已全部完成，保留作记录。
 
 ## 1. 模型
 
@@ -41,51 +41,61 @@ daemon 里的东西分两类：
 |---|---|---|
 | daemon | `hello` | 返回协议版本、daemon 版本、pid、状态（`starting`/`ready`） |
 | daemon | `status` | 同快照的摘要 |
-| daemon | `shutdown` | 停止 daemon（取消任务、停种、释放锁） |
-| daemon | `reload` | 重读设置并热应用 |
+| daemon | `shutdown` | 停止 daemon（停止接收新任务、停种、释放锁）→ `{stopping: true}` |
+| daemon | `reload` | 重读设置并热应用 → `{reloaded: true}` |
 | manifest | `manifest.list` | 返回缓存的清单（`{revision, torrents: TorrentListing[]}`），`refresh: true` 时先刷新 |
-| manifest | `manifest.refresh` | 等同 `task.submit{kind:"refresh"}` |
-| torrent | `torrent.detail` | `{hash_or_name}` → `TorrentMeta`（文件树） |
-| task | `task.submit` | `{kind, params}` → `{id}`；`kind` ∈ `download` / `refresh` / `matrix` |
-| task | `task.list` | 任务列表（最近 50 个） |
+| manifest | `manifest.refresh` | 等同 `task.submit{kind:"refresh"}`，返回任务提交结果 |
+| torrent | `torrent.detail` | `{hash_or_name}` → `{meta, local_path}` |
+| task | `task.submit` | `{kind, params}` → `{id, merged}`；`kind` ∈ `download` / `refresh` / `matrix` |
+| task | `task.list` | 任务列表（最近 50 个，运行中的一并保留） |
 | task | `task.get` | `{id}` → 任务详情 |
-| task | `task.cancel` | `{id}` |
-| seed | `seed.list` | 做种集与实时状态 |
-| seed | `seed.add` | `{name_or_hash}`，加入做种（本地没有文件时先下载） |
-| seed | `seed.remove` | `{hash}` |
-| seed | `seed.pause` / `seed.resume` | `{hash}` |
-| catalog | `catalog.list` | 已知的本地种子目录（来自 catalog.json，启动时扫描 downloads/） |
-| settings | `settings.get` | 全部设置 + 需重启只读项 |
-| settings | `settings.patch` | 部分设置热生效并落盘 |
-| stats | `stats.get` | 当前统计与近 1 小时环形缓冲 |
-| autoseed | `autoseed.evaluate` | 立刻按当前 active 预设评估一次 |
-| autoseed | `autoseed.presets` | 读/写预设（也可走 settings.patch） |
+| task | `task.cancel` | `{id}` → 未终态为 `{id, cancelling: true}`，已终态返回 `{id, status}` |
+| seed | `seed.list` | `{seeds: SeedView[]}`（做种集与实时状态） |
+| seed | `seed.add` | `{name_or_hash}`；文件已就绪 → `{hash, name, state, already}`，缺文件 → `{hash, name, state: "downloading", task: id}` |
+| seed | `seed.remove` | `{hash}`（也接受 `name_or_hash`）→ `{hash, name}`；不在做种集时报 `not_found` |
+| seed | `seed.pause` / `seed.resume` | `{hash}` → `{hash, paused}` / `{hash, resumed}` |
+| catalog | `catalog.list` | `{catalog: CatalogEntry[]}`（已知的本地种子，来自 catalog.json，启动时扫描 downloads/） |
+| settings | `settings.get` | `{settings, auto_seed, daemon}`：热生效项 + 预设 + 需重启的只读 `daemon` 段 |
+| settings | `settings.patch` | 部分设置热生效并落盘，返回新的 settings 视图；带 `daemon` 字段时以 `restart_required` 错误拒绝 |
+| stats | `stats.get` | `{current, history}`（当前统计与近 1 小时环形缓冲） |
+| autoseed | `autoseed.evaluate` | 立刻按当前 active 预设评估一次 → `{evaluated: true}` |
+| autoseed | `autoseed.presets` | 读取 `auto_seed` 段（写入走 `settings.patch`） |
+| matrix | `matrix.corpus` | `{torrent, limit}` → `{files, lines}`（矩阵语料与源映射文本） |
+
+`task.submit` 的 `params`：`download` 为 `DownloadParams`（`name`、`hash`、`meta_only`、`report`、`web_seed_connections`、`peers`、`web_seeds`、`log_default`、`log_path`，另有内部字段 `seed_after`、`seed_source`、`label`）；`matrix` 为 `{work_dir, run}`（`run` 即 `nodestone matrix run` 的参数）；`refresh` 无参数。
+
+错误码：`invalid_argument`、`not_found`、`unavailable`、`internal`、`restart_required`、`unauthorized`、`unknown_method`。
 
 ### 事件
 
 | topic | 数据 |
 |---|---|
-| `task.progress` | `{id, phase, files_done, files_total, bytes_done, bytes_total, rate, line}`，合并限频约 10Hz |
-| `task.finished` | `{id, status: "done"|"failed"|"cancelled", result, error}` 必达 |
-| `seed.status` | 每秒的快照（每条种子一个事件或一个数组）`{seeds: [...]}` |
+| `task.queued` | `{id, kind, label}` |
+| `task.running` | `{id, kind}` |
+| `task.progress` | `{id, phase, files_done, files_total, bytes_done, bytes_total, rate, line}`，合并限频（约 90ms 一条） |
+| `task.finished` | `{id, status, result, error, lines}`，`status` ∈ `done` / `failed` / `cancelled`，必达 |
+| `seed.status` | 每秒一次 `{seeds: [...]}`（做种集与实时状态快照） |
 | `stats.tick` | `{t_unix, up_rate, down_rate, num_peers, uploaded_today, remaining_daily_upload}` |
 | `manifest.updated` | `{revision, count}` |
-| `resync` | 客户端需重新取快照 |
+| `resync` | `{reason}`，客户端需重新取快照 |
+
+SSE 连接可用 `client=<id>` 查询参数或 `X-NodeStone-Client` 头标识客户端（缺省 `anonymous`），客户端租约（lease）按这个 id 计数。
 
 ## 4. daemon 内部
 
 - 一个以 `std::sync::Mutex<Core>` 保护的状态（任务表、做种集、catalog、设置、事件环形缓冲、订阅者队列、统计）。SDK 的阻塞调用跑在各自的 `std::thread` 里，持锁时间只用于读写快照，不跨 SDK 调用。
 - **一个 `Client` 贯穿 daemon 生命周期**（一个 libtorrent session）：下载任务与做种共享 session，下载完成后同一 session 直接做种。`matrix` 任务在它自己的 work-dir 里自建 Client（沿用现在的做法），不进主 session。
 - 启动顺序：拿锁 → 读设置 → 绑定端口 → 写 `daemon.json` → 打开 Client → 启动后台 ticker（统计/auto-seed/空闲退出）→ 接受请求。Client 尚未就绪时 `status` 返回 `starting`。
-- 调度：任务按资源键（torrent hash / namespace）串行，同一 torrent 已在下载则合并到已有任务；`refresh` 单飞。每个任务一个 `CancelHandle` 或 `AtomicBool` 取消旗标。
-- 取消：`task.cancel` 触发取消，任务以 `cancelled` 结束；`shutdown` 先取消所有任务再 `Client::shutdown`。
+- 调度：任务按资源键限制并发（`download:<torrent hash>`、`refresh`、`matrix:<work_dir>`）；同键已有活动任务时新提交直接合并进去并返回 `merged: true`，`refresh` 单飞。每个任务有取消旗标（`CancelHandle`）。
+- 取消：`task.cancel` 或客户端全部 SSE 断开触发取消，任务以 `cancelled`（退出码 130）结束；`shutdown` 先置 `stopping` 拒绝新任务，停掉后台循环、清空做种集，再 `Client::shutdown`。
+- 任务列表：`task.list` 与快照只保留最近 50 个，内部最多留 60 条（先清已终态的）。
 - 统计：每 1 秒采样 `seed_status()` 汇总上传/下载速率、peer 数、`uploaded_today`、`remaining_daily_upload`；在内存环形缓冲保留 3600 点；`stats.tick` 事件同频率。不自建历史数据库。
 
 ## 5. 设置与启动参数
 
 - `settings.json`（daemon 独占写）保存**偏好**：`logging.enabled`、并发与速率、上传策略、auto-seed 预设与 active 列表。`settings.patch` 热生效并写回。
-- 启动参数是**本次进程的规格**，不写回 `settings.json`：`nodestone daemon --seed NAME ...`、`--upload-rate`、`--auto-seed PRESET` 等；不带就用 `settings.json`。启动时打印生效配置。
-- 需要重启（重建 Client）的项：数据目录、`cache-dir`/`download-dir`、代理、provider、监听端口、`session_state_path`、`extra_trackers`（SDK `set_options` 标为 immutable）。`settings.get` 把它们作为只读的 `daemon` 段展示，`settings.patch` 拒绝并提示需重启。
+- 启动参数是**本次进程的规格**，不写回 `settings.json`：`--seed NAME`（可重复，`all` 为清单里所有可做种种子）、`--upload-rate`（覆盖内存里的 `upload.rate_limit`）、`--auto-seed PRESET`（追加到内存里的 `active`）、`--namespace`（只收窄 `--seed all`）、`--refresh-interval`（默认 300 秒）；不带就用 `settings.json`。启动时打印生效配置。
+- 需要重启（重建 Client）的项：数据目录、`cache-dir`/`download-dir`、代理、provider、监听端口、`session_state_path`、`extra_trackers`（SDK `set_options` 标为 immutable）。`settings.get` 把它们作为只读的 `daemon` 段展示，`settings.patch` 带 `daemon` 字段时以 `restart_required` 拒绝；未知字段与错误类型同样被拒绝（设置结构 `deny_unknown_fields`）。
 
 热生效项（`settings.get` 的 `settings`）：
 
@@ -107,13 +117,16 @@ daemon 里的东西分两类：
 - `--seed all`：对清单里所有可做种（非 raw_file）的种子执行加入（若本地缺文件且未禁用下载，先下载）。
 - **auto-seed**：`settings.auto_seed.presets.<name> = { "namespace": "minecraft", "stable_only": true, "max_total_bytes": 429496729600, "auto_download": true, "auto_delete": false }`；`settings.auto_seed.active = ["default"]` 或启动参数 `--auto-seed default`。WebUI 可现场编辑预设并激活。
 - 评估时机：启动后、每轮 manifest 刷新后、`autoseed.evaluate`。
-- 选择规则：在预设命名空间的清单条目里，按名称取版本段（`<namespace>-<version>-full`，或 `modloader_<x>` 对应的 `x-<version>-full`）；`stable_only` 时只保留版本段仅由数字和 `.` 组成的正式版；按版本号从新到旧依次加入，累加 `total_size`，下一个会超过 `max_total_bytes` 就停止（数量不限）。只考虑 `delivery_kind != "raw_file"` 的条目。本地已有该种子（catalog 有且文件存在）直接使用不重新下载。
-- 轮换：每轮重新评估。新入窗的种子：本地有就直接做种；没有且 `auto_download` 为真 → 提交 `download` 任务（`source: "auto-seed:<preset>"`），下载完成后自动加入做种。被挤出窗口且来源是 auto-seed 的种子停止做种并移出做种集；若预设 `auto_delete` 为真，只删除由 auto-seed 自己下载且没有被手动 seed.add 或 catalog 标记保留的 `download_dir/<name>` 目录。
+- 选择规则：只考虑 `namespace == preset.namespace` 且 `delivery_kind != "raw_file"` 的条目（按条目的 `namespace` 字段归属，不按名称前缀猜）。命名空间前缀由 `namespace_prefix` 给出：`minecraft` → `minecraft`，`modloader_fabric` / `modloader_forge` / `modloader_neoforge` → `fabric` / `forge` / `neoforge`。版本段由 `version_of` 取：去掉 `<前缀>-` 前缀，再去掉 `-release` 或旧的 `-full` 后缀。现役原版种子名是 `minecraft-<version>-release`（如 `minecraft-26.4-release`），旧名 `minecraft-<version>-full` 仍被接受；modloader 种子名是 `<loader>-<mc 版本>-<loader 版本>`，例如 `fabric-1.21.4-0.20.1`（版本段 `1.21.4-0.20.1`）、`neoforge-26.3-26.3.0.122`。
+- `stable_only`：版本段按 `-` 分段后每段都必须非空且只含数字与 `.`（`is_stable_version`），所以 `1.21.4`、`1.21.4-0.20.1` 通过，`1.21.4-pre1`、`0.20.2-beta`、`minecraft-snapshots-2026Q4`、`minecraft-legacy-2009Q2` 被排除。
+- 排序与累加：版本段按 `-` 与 `.` 分段做数值比较，从新到旧，同版本再比名称；依次加入并累加 `total_size`（`max_total_bytes` 为 0 表示不设上限），下一个会超过上限就停止（数量不限）。体积依次取自 catalog entry 的 `total_size`、大小缓存、torrent 元数据，取不到按 0 计。本地已有该种子（catalog 有且文件存在）直接使用不重新下载。
+- 轮换：每轮重新评估。新入窗的种子：本地有就直接做种；没有且 `auto_download` 为真 → 提交 `download` 任务（`source: "auto-seed:<preset>"`；该 torrent 已有下载任务时跳过），下载完成后自动加入做种。被挤出窗口且来源是 auto-seed 的种子停止做种并移出做种集。
+- `auto_delete`：只处理由 auto-seed 自己下载的条目（catalog entry `source == "auto-seed"` 且 `present` 为真）。按 entry 的 `files`（相对 `content_path` 的 rel_path 列表，形如 `<host>/...`）逐个删文件；每条路径先解析到 `download_dir` 之内（绝对路径与 `..` 一律拒绝），删完后把因此变空的目录逐级清理，停在 `download_dir` 且不删它本身。全部删除成功后把 entry 置 `present = false` 并写回 `catalog.json`；有文件删不掉时保留 `present` 并打印警告。手动 `seed.add` 的条目 `source == "seed"`，不会被删。
 - 手动 `seed.remove` 掉的种子在当前进程内记入 exclude，本进程不再被 auto-seed 加回（重启后重新按规则评估）。
 
 ## 7. catalog
 
-`<data-dir>/catalog.json` 记录事实（不是意图）：`{ hash: { name, namespace, total_size, content_path, source: "download"|"seed"|"auto-seed"|"scan", first_seen, last_seen, present } }`。
+`<data-dir>/catalog.json` 记录事实（不是意图）：`{ hash: { hash, name, namespace, total_size, content_path, source: "download"|"seed"|"auto-seed"|"scan", first_seen, last_seen, present, files: ["<host>/..."] } }`。`files` 是相对 `content_path` 的 rel_path 列表，`auto_delete` 按它删文件。
 
 - 下载成功、做种成功、auto-seed 加入时 upsert。
 - daemon 启动时扫描 `download_dir` 下与清单名称匹配的目录，补登记缺失条目（只列出，不自动做种）。
@@ -135,7 +148,7 @@ TUI：保留现有 `App` 状态机，数据来源换成 daemon 的 `snapshot` �
 
 WebUI：daemon 内嵌的静态页（编译进二进制），只绑回环；访问 `http://127.0.0.1:<port>/?token=<token>`，页面把 token 存下后调用 API。页面：Dashboard（速率/流量/额度/统计图）、Torrents（清单、做种集、catalog、seed/pause/remove）、Tasks（任务列表与进度、取消）、Settings（热生效项 + 只读需重启项）、Auto-seed（预设编辑与激活）。无账号体系、无远程访问。
 
-## 9. 迁移步骤
+## 9. 迁移步骤（全部已完成）
 
 1. `proto` 消息类型 + daemon HTTP 服务器/客户端 + 锁/端口/daemon.json + `hello`/`status`/`snapshot`。
 2. `download` / `refresh` / `list` 任务化，CLI 走 HTTP。
@@ -146,3 +159,5 @@ WebUI：daemon 内嵌的静态页（编译进二进制），只绑回环；访�
 7. auto-seed、catalog。
 
 验收：单元测试（版本选择、预设解析、设置合并、事件环形缓冲）+ 集成测试（真起 daemon：本地 HTTP provider 的下载、取消、断开取消、并发合并、做种、空闲退出、auto-seed 轮换与自动删文件），`cargo fmt`、`clippy -D warnings`、`cargo test --workspace --offline`。
+
+现状：`crates/nodestone-cli/tests/daemon_e2e.rs` 已补上上述集成测试（真起 daemon 子进程 + 本地 HTTP provider + 本地签名清单），覆盖 direct_file 下载与 shutdown、`task.cancel`、慢速直链下载的取消与 SSE 断开取消、重复提交合并、torrent 经 `web_seed_mirrors` 下载并做种与 `seed.remove`、未知名字 `not_found`、ephemeral 空闲退出、auto-seed 跨 revision 轮换并自动删文件、401 鉴权。

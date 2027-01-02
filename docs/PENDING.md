@@ -1,6 +1,6 @@
 # PENDING
 
-0.5.4 发布之后仍然明确的待办与已知取舍。0.5 的设计和不变量见
+0.5.4 发布之后（含 0.6.0 开发中）仍然明确的待办与已知取舍。0.5 的设计和不变量见
 [0.5.0-rust-core.md](0.5.0-rust-core.md)；当前版本对使用者的限制以根
 [README](../README.md) 的“已知限制”为准。旧的 0.4 预构建原生包流程记录保留在
 [sdk-upgrade.md](sdk-upgrade.md)，仅作历史参考。
@@ -29,4 +29,6 @@ daemon 已改为"一个数据目录一个常驻实例"的进程模型：`nodesto
 
 - 系统服务集成（Windows Service / systemd 单元）与开机自启；目前 `daemon start` 是用户会话内的后台进程。
 - 真实网络端到端验证：做种集/暂停恢复、auto-seed 在真实清单上的入窗与轮换、缺文件时 seed 先下载后做种。
+  这些链路的离线覆盖见 `crates/nodestone-cli/tests/daemon_e2e.rs`（本地 HTTP provider + 本地签名清单），但离线模拟不能替代真实网络。
 - 多 daemon 并发写同一数据目录之外的多账号/多端口配置管理，以及 WebUI 的浏览器端自动化测试。
+- 三平台 CI 已在 0.6.0 开发版（提交 25451a6）通过；真实网络验证尚未进行。

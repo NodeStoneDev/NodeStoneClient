@@ -4,7 +4,7 @@ NodeStone 生态的 Minecraft Java 版下载 / 做种客户端。0.5 起直接�
 
 功能定位：**下载 Minecraft → 持续做种 → 作为 seeder 参与 BitTorrent v2 / DHT / PEX → 自动跟随清单更新并做种最新版本**。一个数据目录对应一个常驻 daemon（唯一打开 SDK 客户端的进程）；CLI、TUI 与内嵌 WebUI 都是它的前端，通过本机回环 HTTP 与事件流协作。协议与进程模型见 [docs/daemon.md](docs/daemon.md)。
 
-**状态：`0.5.4` 正式发布。** 0.5 为破坏性架构重写，迁移与设计记录见 [docs/0.5.0-rust-core.md](docs/0.5.0-rust-core.md) 和 SDK 的 `docs/rewrite-0.5.md`。
+**状态：`0.6.0` 开发中（`0.6.0-pre.1` 待发布）；最近一次正式发布是 `0.5.4`。** 0.6.0 把 daemon 变成唯一打开 SDK 客户端的进程，CLI / TUI / 矩阵全部改走本机 HTTP + SSE，详见 [docs/daemon.md](docs/daemon.md)。0.5 为破坏性架构重写，迁移与设计记录见 [docs/0.5.0-rust-core.md](docs/0.5.0-rust-core.md) 和 SDK 的 `docs/rewrite-0.5.md`。
 
 ## 特性
 
@@ -57,7 +57,7 @@ cargo test --workspace
 * **Windows**：使用 MSYS2 UCRT64 的 `gcc` 与 `x86_64-pc-windows-gnu` Rust 工具链；引擎构建脚本会把 libtorrent、OpenSSL 与 MinGW 运行时 DLL 复制到目标产物旁。示例：`export NODESTONE_LIBTORRENT_PREFIX=C:/path/to/lt-install; export NODESTONE_BOOST_PREFIX=C:/msys64/ucrt64; export NODESTONE_OPENSSL_PREFIX=C:/msys64/ucrt64`。
 * 依赖的 SDK 由 Cargo 按固定提交拉取；`.github/native-tag`（当前 `61afa39`）与 `Cargo.toml`/`Cargo.lock` 必须保持一致。开发时也可以 `workflow_dispatch` 的 `sdk_ref` 临时指定同一提交。
 
-### 发布包内容（0.5.4）
+### 发布包内容（0.5.4，0.6.0 沿用同一结构）
 
 * `nodestone-<版本>-windows-x64.zip`：`nodestone.exe` + 非系统 DLL 闭包（libtorrent、OpenSSL、MinGW 运行时等）+ `README.txt`、`VERSION`、`LICENSE`、`LICENSE-ip2region.md`。
 * `nodestone-<版本>-linux-x64.tar.gz`：`nodestone` + 非系统 `.so` 闭包（libtorrent 等；glibc 等系统库不打入）+ 同上文本文件；二进制带 `$ORIGIN` rpath。
@@ -90,6 +90,10 @@ nodestone seed minecraft-1.0-full --watch  # 确认后继续打印做种状态
 
 nodestone status                        # 查看运行中 daemon 的做种集与实时状态（--json 机器可读）
 nodestone remove minecraft-1.0-full     # 从做种集中移除（unenroll）
+
+# 种子名：原版 Minecraft 现役是 minecraft-<版本>-release（如 minecraft-26.4-release），
+# 旧的 -full 名字（如 minecraft-1.0-full）仍然可用；modloader 名称形如
+# <loader>-<mc 版本>-<loader 版本>，如 fabric-1.21.4-0.20.1、neoforge-26.3-26.3.0.122。
 
 nodestone daemon                        # 前台常驻（调试入口，不被空闲退出）
 nodestone daemon start                  # 后台常驻并等到就绪（打印 pid / port / WebUI 地址）
@@ -141,7 +145,7 @@ provider 配置：默认使用 Compass 官方的四个命名空间（`minecraft`
 1. 每个数据目录只有一个 daemon 打开 SDK 的 `Client`（唯一的 libtorrent session）。`download`/`seed`/`matrix`/`tui` 发现没有 daemon 时会自动拉起一个临时实例，命令结束后若没有客户端连接、没有运行中任务、没有做种，宽限期（10 秒）后退出；`nodestone daemon` / `daemon start` 是常驻实例，不参与空闲退出。
 2. `seed` 通过 `seed.add` 把目标加入运行期的做种集：本地文件已就绪（`plan_seed` 完整）就立即 `seed_torrent(torrent_file, content_path=download_dir)` 并等待哈希校验完成；缺文件则先提交 `download` 任务，完成后自动做种。种子之间共用 `download_dir`，按各自内部相对路径落盘。
 3. 做种集不持久化：daemon 重启后不会自动恢复上次的做种。要恢复用 `daemon start --seed <名称>`（或 `--seed all`）、`seed` 命令，或 `settings.json` 里的 auto-seed 预设。被 `remove` 的种子在当前进程内不再被 auto-seed 加回。
-4. 常驻 daemon 周期性刷新清单（`--refresh-interval`，默认 300 秒）并按 `auto_seed` 预设评估：在预设命名空间中取正式版（`stable_only`）按版本号从新到旧累加实际体积（`max_total_bytes` 上限）入窗，新入窗且本地缺文件的按 `auto_download` 自动下载后做种；被挤出窗口的 auto-seed 种子停止做种，`auto_delete` 为真时才删除由 auto-seed 自己下载的文件。预设的字段、选择规则与轮换细节见 [docs/daemon.md](docs/daemon.md)。
+4. 常驻 daemon 周期性刷新清单（`--refresh-interval`，默认 300 秒）并按 `auto_seed` 预设评估：在预设命名空间（按条目的 `namespace` 字段归属）里取正式版（`stable_only`）按版本号从新到旧累加实际体积（`max_total_bytes` 上限）入窗，新入窗且本地缺文件的按 `auto_download` 自动下载后做种；被挤出窗口的 auto-seed 种子停止做种，`auto_delete` 为真时才按 catalog entry 的 `files` 列表逐个删除由 auto-seed 自己下载的文件（并把因此变空的目录清掉），保留手动 `seed` 的条目。预设的字段、选择规则与轮换细节见 [docs/daemon.md](docs/daemon.md)。
 5. 热设置（上传/下载限速、并发、peer/web-seed/tracker 开关、DHT/LSD、日志开关、auto-seed 预设）可由 `settings.json` + `daemon reload`、CLI 或 WebUI 修改并即时生效；目录、代理、provider、tracker、监听端口需要 `daemon restart`。
 
 ### 内嵌 WebUI
@@ -159,7 +163,7 @@ provider 配置：默认使用 Compass 官方的四个命名空间（`minecraft`
 
 ## 验证范围（2027-01-02，0.6.0 开发版）
 
-* 0.6.0 daemon 架构（未发布，工作区改动）：daemon 成为唯一打开 SDK 客户端的进程，CLI/TUI/矩阵全部改走本机 HTTP + SSE；新增任务引擎、做种集、settings 热生效、catalog、auto-seed 预设与轮换、内嵌 WebUI（占位页已替换为完整静态页）。本机通过：`cargo fmt --all -- --check`、`cargo clippy --offline -p nodestone-cli --tests -- -D warnings`（无警告）、`cargo test --workspace --offline`（CLI 48 单测 + 2 集成 download_logging、diagnostics 14、matrix 20 单测 + 集成 14 + 日志 1 + 超时 2，共 101 项全绿）。手工冒烟：临时数据目录 `daemon start` → `daemon status` → WebUI `GET /?token=…` 返回页面、错误 token 401 → `daemon stop`。三平台 CI 未在本机重跑；真实网络下载/做种/auto-seed 轮换的端到端验证尚未进行，预设在真实清单上的行为只经过离线单测。
+* 0.6.0 daemon 架构（未发布，`0.6.0-pre.1` 待发布）：daemon 成为唯一打开 SDK 客户端的进程，CLI/TUI/矩阵全部改走本机 HTTP + SSE；新增任务引擎、做种集、settings 热生效、catalog、auto-seed 预设与轮换、内嵌 WebUI。本机通过：`cargo fmt --all -- --check`、`cargo clippy --offline --workspace --all-targets -- -D warnings`（无警告）、`cargo test --workspace --offline`（CLI 50 单测 + 10 集成 daemon_e2e + 2 集成 download_logging、diagnostics 14、matrix 20 单测 + 集成 14 + 日志 1 + 超时 2，共 113 项全绿）。daemon 集成测试真起 daemon 子进程 + 本地 HTTP provider + 本地签名清单，覆盖 direct_file 下载与 shutdown、`task.cancel` 与前端断开取消、重复提交合并、torrent 经 `web_seed_mirrors` 下载并做种与 `seed.remove`/未知名字 `not_found`、ephemeral 空闲退出、auto-seed 跨 revision 轮换并自动删文件、401 鉴权。手工冒烟：临时数据目录 `daemon start` → `daemon status` → WebUI `GET /?token=…` 返回页面、错误 token 401 → `daemon stop`。三平台 CI（Linux/Windows/macOS，run 53290615006）已在提交 25451a6 上全绿；真实网络下载/做种/auto-seed 轮换的端到端验证尚未进行，预设在真实清单上的行为仍只经过离线测试。
 * 0.5.4 新增下载速度曲线：TUI 下载时在主区域底部显示 `SPEED` 面板（当前/峰值/平均速率），日志 footer 记录 `speed_curves` 供 `log inspect` 查看（JSON 与柱状图），非 `--quiet` 下载结束在 stderr 输出一行曲线；短下载也会在结束时记录最终 totals 快照，保证日志曲线不缺失。本机 `cargo test --workspace --locked` 全量通过（CLI 38 单测 + 2 集成、diagnostics 14、matrix 18 单测 + 14 集成 + 日志 1 + 超时 2），fmt 与 clippy `-D warnings` 通过。
 * SDK 0.5.2 已发布 `native-v0.5.2`；新增下载限速与 peer/web-seed 开关（默认 WebSeed 连接数 64）、完整诊断事件与快照接口。Client 0.5.2 使用同一 tag。
 * 本机测试（2026-12-26）覆盖诊断日志 crate、CLI 端到端（直链下载、持久开关、显式日志与关闭行为）、matrix plain 引擎日志、SDK 引擎事件/限速测试与 C ABI 测试：Client 全量 71 项测试通过（CLI 29、下载日志端到端 2、diagnostics 6、matrix 单测 18、matrix 集成 14、timeout 2）；SDK engine 18 项、core 与 C ABI 全部套件通过。CI 使用 Linux/Windows/macOS 构建后复验。
