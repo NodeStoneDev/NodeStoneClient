@@ -85,6 +85,10 @@ SSE 连接可用 `client=<id>` 查询参数或 `X-NodeStone-Client` 头标识客
 
 - 一个以 `std::sync::Mutex<Core>` 保护的状态（任务表、做种集、catalog、设置、事件环形缓冲、订阅者队列、统计）。SDK 的阻塞调用跑在各自的 `std::thread` 里，持锁时间只用于读写快照，不跨 SDK 调用。
 - **一个 `Client` 贯穿 daemon 生命周期**（一个 libtorrent session）：下载任务与做种共享 session，下载完成后同一 session 直接做种。`matrix` 任务在它自己的 work-dir 里自建 Client（沿用现在的做法），不进主 session。
+- **SDK 引擎操作串行化**（`Shared::client_gate`）：因为整个 daemon 只有一个 SDK Client / 一个 libtorrent session，所有进引擎的操作（download 任务、refresh、`seed.add`/做种、auto-seed 评估）都要先拿到 `client_gate` 再调用 SDK。并发 add 同一个 torrent hash 会被引擎拒绝（`duplicate torrent: torrent is already added`），两个任务还会并发写同一个目标文件；加门之前实测三任务并发下载失败数千文件。门内的操作一次只有一个，其余在门外等待：任务一提交就是 `queued` → 线程起来后 `running`，但在拿到门之前进度不推进，要等前一个把门放开才开始下载。
+- **排队任务的取消**：等待门用的是 `client_gate_cancellable`（每 20ms 轮询 + 检查取消旗标），所以 `task.cancel` 能取消还在排队的任务，结果仍以 `cancelled` 结束。
+- **下载与做种叠加**：做种与下载共享同一个 session，下载期间临时挂起与下载目标共享 torrent 的种子并随后（含失败/取消路径）按原 source 恢复，否则引擎会以 duplicate torrent 拒绝这次下载。
+- **后台循环不阻塞**：refresh 循环里的 auto-seed 评估用 `try_client_gate`，有下载持门时本轮跳过评估，下一轮再来，保证刷新循环本身继续走。
 - 启动顺序：拿锁 → 读设置 → 绑定端口 → 写 `daemon.json` → 打开 Client → 启动后台 ticker（统计/auto-seed/空闲退出）→ 接受请求。Client 尚未就绪时 `status` 返回 `starting`。
 - 调度：任务按资源键限制并发（`download:<torrent hash>`、`refresh`、`matrix:<work_dir>`）；同键已有活动任务时新提交直接合并进去并返回 `merged: true`，`refresh` 单飞。每个任务有取消旗标（`CancelHandle`）。
 - 取消：`task.cancel` 或客户端全部 SSE 断开触发取消，任务以 `cancelled`（退出码 130）结束；`shutdown` 先置 `stopping` 拒绝新任务，停掉后台循环、清空做种集，再 `Client::shutdown`。
@@ -95,6 +99,7 @@ SSE 连接可用 `client=<id>` 查询参数或 `X-NodeStone-Client` 头标识客
 
 - `settings.json`（daemon 独占写）保存**偏好**：`logging.enabled`、并发与速率、上传策略、auto-seed 预设与 active 列表。`settings.patch` 热生效并写回。
 - 启动参数是**本次进程的规格**，不写回 `settings.json`：`--seed NAME`（可重复，`all` 为清单里所有可做种种子）、`--upload-rate`（覆盖内存里的 `upload.rate_limit`）、`--auto-seed PRESET`（追加到内存里的 `active`）、`--namespace`（只收窄 `--seed all`）、`--refresh-interval`（默认 300 秒）；不带就用 `settings.json`。启动时打印生效配置。
+- 这些启动参数是 clap 的 global 参数，写在子命令前后都行：`nodestone daemon start --seed X --auto-seed default --refresh-interval 30` 与 `nodestone daemon --seed X start` 等价，`daemon restart --seed X` 同样接受。
 - 需要重启（重建 Client）的项：数据目录、`cache-dir`/`download-dir`、代理、provider、监听端口、`session_state_path`、`extra_trackers`（SDK `set_options` 标为 immutable）。`settings.get` 把它们作为只读的 `daemon` 段展示，`settings.patch` 带 `daemon` 字段时以 `restart_required` 拒绝；未知字段与错误类型同样被拒绝（设置结构 `deny_unknown_fields`）。
 
 热生效项（`settings.get` 的 `settings`）：
