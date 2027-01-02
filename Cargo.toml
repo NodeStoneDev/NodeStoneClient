@@ -20,7 +20,7 @@ nodestone-diagnostics = { path = "crates/nodestone-diagnostics" }
 
 # 0.5.0 Rust-core rewrite: consume the SDK core from a fixed commit. The SDK
 # checkout also provides scripts/fetch-libtorrent.sh and the native engine C++ shim.
-nodestone-core = { git = "https://github.com/NodeStoneDev/NodeStoneSDK.git", rev = "837de43ecbef98688926733e98d168edb0e3faca" }
+nodestone-core = { git = "https://github.com/NodeStoneDev/NodeStoneSDK.git", rev = "19bf2786733c27db8c3433ad1b0cb37981f19ef3" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

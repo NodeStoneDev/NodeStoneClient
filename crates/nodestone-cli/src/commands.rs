@@ -79,6 +79,9 @@ fn cmd_list(cli: &crate::cli::Cli, args: &ListArgs) -> Result<i32> {
             .unwrap_or(Value::Array(Vec::new())),
     )
     .map_err(|error| Error::local(format!("manifest listings: {error}")))?;
+    if let Some(namespace) = &args.namespace {
+        listings.retain(|l| l.namespace == *namespace);
+    }
     if let Some(filter) = &args.filter {
         listings.retain(|l| l.name.contains(filter.as_str()));
     }
@@ -93,6 +96,7 @@ fn cmd_list(cli: &crate::cli::Cli, args: &ListArgs) -> Result<i32> {
         .map(|l| {
             vec![
                 short_hash(&l.torrenthash),
+                l.namespace.clone(),
                 l.name.clone(),
                 l.delivery_kind.clone(),
                 if l.total_size >= 0 {
@@ -103,7 +107,7 @@ fn cmd_list(cli: &crate::cli::Cli, args: &ListArgs) -> Result<i32> {
             ]
         })
         .collect();
-    output::table(&["HASH", "NAME", "DELIVERY", "SIZE"], &rows);
+    output::table(&["HASH", "NAMESPACE", "NAME", "DELIVERY", "SIZE"], &rows);
     Ok(0)
 }
 

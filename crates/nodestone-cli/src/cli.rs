@@ -86,8 +86,8 @@ pub struct Cli {
     /// JSON file with the manifest providers to serve, one entry per
     /// namespace (`minecraft`, `modloader_fabric`, `modloader_forge`,
     /// `modloader_neoforge`). Defaults to <data-dir>/providers.json when that
-    /// file exists; otherwise the built-in official Minecraft provider is
-    /// used. See docs/providers.md.
+    /// file exists; otherwise all four official Compass namespaces are used.
+    /// See docs/providers.md.
     #[arg(
         long,
         global = true,
@@ -173,6 +173,9 @@ pub struct ListArgs {
     /// Only show torrents whose name contains this substring.
     #[arg(long, value_name = "TEXT")]
     pub filter: Option<String>,
+    /// Only show torrents from this namespace (e.g. `modloader_fabric`).
+    #[arg(long, value_name = "NAMESPACE")]
+    pub namespace: Option<String>,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -280,6 +283,11 @@ pub struct DaemonArgs {
     /// Upload rate limit for this process only, bytes/second (0 = unlimited).
     #[arg(long, value_name = "BYTES")]
     pub upload_rate: Option<i64>,
+    /// Only consider torrents from this namespace when expanding `--seed all`
+    /// (e.g. `modloader_fabric`). Other startup seeds are matched by name or
+    /// hash, which already pins a single torrent.
+    #[arg(long, value_name = "NAMESPACE")]
+    pub namespace: Option<String>,
     /// Seconds between manifest refreshes.
     #[arg(long, default_value_t = 300, value_name = "SECS")]
     pub refresh_interval: u64,
@@ -495,7 +503,8 @@ pub fn build_config_with_dirs(
 }
 
 /// Resolve the provider list from `--provider-config` or the per-user
-/// `providers.json`, falling back to the built-in Minecraft provider.
+/// `providers.json`, falling back to the official providers (all four
+/// namespaces).
 pub fn load_providers(cli: &Cli) -> nodestone_core::Result<Vec<nodestone_core::Provider>> {
     if let Some(path) = &cli.provider_config {
         return crate::providers::load_file(path);
@@ -1022,7 +1031,7 @@ mod tests {
     }
 
     #[test]
-    fn default_config_is_the_official_minecraft_provider() {
+    fn default_config_is_the_official_providers() {
         let cli = parse(&["nodestone", "version"]);
         assert!(cli.provider_config.is_none());
         let config = build_config_with_dirs(
@@ -1031,10 +1040,7 @@ mod tests {
             PathBuf::from("download-dir"),
         )
         .unwrap();
-        assert_eq!(
-            config.providers,
-            vec![nodestone_core::Provider::minecraft()]
-        );
+        assert_eq!(config.providers, nodestone_core::Provider::official());
     }
 
     #[test]

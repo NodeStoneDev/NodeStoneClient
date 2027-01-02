@@ -402,6 +402,7 @@ impl App {
             .filter(|(_, l)| {
                 needle.is_empty()
                     || l.name.to_lowercase().contains(&needle)
+                    || l.namespace.to_lowercase().contains(&needle)
                     || l.torrenthash.to_lowercase().contains(&needle)
             })
             .map(|(i, _)| i)
@@ -1056,6 +1057,10 @@ fn render_detail(frame: &mut Frame, area: Rect, app: &mut App) {
                 .fg(palette::CYAN)
                 .add_modifier(Modifier::BOLD),
         ),
+    ]));
+    lines.push(Line::from(vec![
+        Span::styled("namespace  ", Style::default().fg(palette::DIM)),
+        Span::styled(listing.namespace.clone(), Style::default().fg(palette::FG)),
     ]));
     lines.push(Line::from(vec![
         Span::styled("hash       ", Style::default().fg(palette::DIM)),
@@ -2034,6 +2039,7 @@ mod tests {
             cli,
             listings: vec![
                 TorrentListing {
+                    namespace: "minecraft".into(),
                     torrenthash: "1111111111111111111111111111111111111111111111111111111111111111"
                         .into(),
                     name: "minecraft-1.21-full".into(),
@@ -2043,6 +2049,7 @@ mod tests {
                     total_size: 123456789,
                 },
                 TorrentListing {
+                    namespace: "minecraft".into(),
                     torrenthash: "2222222222222222222222222222222222222222222222222222222222222222"
                         .into(),
                     name: "minecraft-1.20-full".into(),
