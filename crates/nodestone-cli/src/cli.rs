@@ -275,21 +275,21 @@ pub struct DaemonArgs {
     pub command: Option<DaemonCommand>,
     /// Version name to seed at startup (repeatable). `all` seeds every
     /// torrent in the manifest that has torrent metadata.
-    #[arg(long, value_name = "NAME")]
+    #[arg(long, global = true, value_name = "NAME")]
     pub seed: Vec<String>,
     /// Evaluate this auto-seed preset at startup (repeatable).
-    #[arg(long, value_name = "PRESET")]
+    #[arg(long, global = true, value_name = "PRESET")]
     pub auto_seed: Vec<String>,
     /// Upload rate limit for this process only, bytes/second (0 = unlimited).
-    #[arg(long, value_name = "BYTES")]
+    #[arg(long, global = true, value_name = "BYTES")]
     pub upload_rate: Option<i64>,
     /// Only consider torrents from this namespace when expanding `--seed all`
     /// (e.g. `modloader_fabric`). Other startup seeds are matched by name or
     /// hash, which already pins a single torrent.
-    #[arg(long, value_name = "NAMESPACE")]
+    #[arg(long, global = true, value_name = "NAMESPACE")]
     pub namespace: Option<String>,
     /// Seconds between manifest refreshes.
-    #[arg(long, default_value_t = 300, value_name = "SECS")]
+    #[arg(long, global = true, default_value_t = 300, value_name = "SECS")]
     pub refresh_interval: u64,
     /// Run as an ephemeral daemon: exit after the idle grace period once no
     /// client is connected, no task runs and nothing is seeded.
@@ -1073,5 +1073,43 @@ mod tests {
             error.message
         );
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn daemon_start_accepts_startup_flags() {
+        let cli = parse(&[
+            "nodestone",
+            "daemon",
+            "start",
+            "--seed",
+            "minecraft-1.0-release",
+            "--seed",
+            "all",
+            "--auto-seed",
+            "default",
+            "--upload-rate",
+            "1024",
+            "--namespace",
+            "modloader_fabric",
+            "--refresh-interval",
+            "30",
+        ]);
+        let Command::Daemon(args) = cli.command else {
+            panic!("expected daemon");
+        };
+        assert!(matches!(args.command, Some(DaemonCommand::Start)));
+        assert_eq!(args.seed, vec!["minecraft-1.0-release", "all"]);
+        assert_eq!(args.auto_seed, vec!["default"]);
+        assert_eq!(args.upload_rate, Some(1024));
+        assert_eq!(args.namespace.as_deref(), Some("modloader_fabric"));
+        assert_eq!(args.refresh_interval, 30);
+
+        // The flags also stay valid before the subcommand.
+        let cli = parse(&["nodestone", "daemon", "--seed", "all", "start"]);
+        let Command::Daemon(args) = cli.command else {
+            panic!("expected daemon");
+        };
+        assert_eq!(args.seed, vec!["all"]);
+        assert!(matches!(args.command, Some(DaemonCommand::Start)));
     }
 }
