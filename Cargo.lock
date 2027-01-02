@@ -1536,7 +1536,7 @@ dependencies = [
 [[package]]
 name = "nodestone-core"
 version = "0.6.0-pre.1"
-source = "git+https://github.com/NodeStoneDev/NodeStoneSDK.git?rev=19bf2786733c27db8c3433ad1b0cb37981f19ef3#19bf2786733c27db8c3433ad1b0cb37981f19ef3"
+source = "git+https://github.com/NodeStoneDev/NodeStoneSDK.git?rev=61afa39c22db7d2a525e4d7ba4c1fe7f994788f0#61afa39c22db7d2a525e4d7ba4c1fe7f994788f0"
 dependencies = [
  "base64 0.22.1",
  "blake2",
@@ -1566,7 +1566,7 @@ dependencies = [
 [[package]]
 name = "nodestone-engine"
 version = "0.6.0-pre.1"
-source = "git+https://github.com/NodeStoneDev/NodeStoneSDK.git?rev=19bf2786733c27db8c3433ad1b0cb37981f19ef3#19bf2786733c27db8c3433ad1b0cb37981f19ef3"
+source = "git+https://github.com/NodeStoneDev/NodeStoneSDK.git?rev=61afa39c22db7d2a525e4d7ba4c1fe7f994788f0#61afa39c22db7d2a525e4d7ba4c1fe7f994788f0"
 dependencies = [
  "cc",
  "libtorrent-ns-sys",

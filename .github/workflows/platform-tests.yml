@@ -22,7 +22,7 @@ on:
           - macos-arm64
           - macos-x86_64
       sdk_ref:
-        description: "NodeStoneSDK ref to build against (default: 19bf2786733c27db8c3433ad1b0cb37981f19ef3)"
+        description: "NodeStoneSDK ref to build against (default: 61afa39c22db7d2a525e4d7ba4c1fe7f994788f0)"
         required: false
         type: string
 
@@ -44,7 +44,7 @@ jobs:
         working-directory: client
     env:
       RUST_TARGET: aarch64-unknown-linux-gnu
-      SDK_REF: 19bf2786733c27db8c3433ad1b0cb37981f19ef3
+      SDK_REF: 61afa39c22db7d2a525e4d7ba4c1fe7f994788f0
     steps:
       - name: Checkout client
         uses: actions/checkout@v4
@@ -128,7 +128,7 @@ jobs:
         working-directory: client
     env:
       RUST_TARGET: aarch64-apple-darwin
-      SDK_REF: 19bf2786733c27db8c3433ad1b0cb37981f19ef3
+      SDK_REF: 61afa39c22db7d2a525e4d7ba4c1fe7f994788f0
       HOMEBREW_NO_AUTO_UPDATE: "1"
       HOMEBREW_NO_INSTALL_CLEANUP: "1"
     steps:
@@ -213,7 +213,7 @@ jobs:
         working-directory: client
     env:
       RUST_TARGET: x86_64-apple-darwin
-      SDK_REF: 19bf2786733c27db8c3433ad1b0cb37981f19ef3
+      SDK_REF: 61afa39c22db7d2a525e4d7ba4c1fe7f994788f0
       HOMEBREW_NO_AUTO_UPDATE: "1"
       HOMEBREW_NO_INSTALL_CLEANUP: "1"
     steps:

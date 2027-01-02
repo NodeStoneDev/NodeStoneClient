@@ -24,7 +24,7 @@ crates/
 └── nodestone-cli    # clap 命令行前端、daemon（任务/做种/catalog/设置）、TUI 与内嵌 WebUI
 ```
 
-`Cargo.toml` 的 `nodestone-core` 固定到 SDK 提交 `19bf278`，并与 `.github/native-tag` 同步。SDK 的 core 与引擎构建参数在 [NodeStoneSDK](https://github.com/NodeStoneDev/NodeStoneSDK) 仓库的 `docs/` 中维护。
+`Cargo.toml` 的 `nodestone-core` 固定到 SDK 提交 `61afa39`，并与 `.github/native-tag` 同步。SDK 的 core 与引擎构建参数在 [NodeStoneSDK](https://github.com/NodeStoneDev/NodeStoneSDK) 仓库的 `docs/` 中维护。
 
 ## 构建
 
@@ -33,7 +33,7 @@ crates/
 ```bash
 # 1. 准备固定版本的 NodeStoneSDK 源码与 libtorrent（这里以 Linux 为例）
 git clone https://github.com/NodeStoneDev/NodeStoneSDK
-git -C NodeStoneSDK checkout 19bf2786733c27db8c3433ad1b0cb37981f19ef3
+git -C NodeStoneSDK checkout 61afa39c22db7d2a525e4d7ba4c1fe7f994788f0
 bash NodeStoneSDK/scripts/fetch-libtorrent.sh /tmp/libtorrent-ns
 LT_TRIM_CMAKE=($(bash NodeStoneSDK/scripts/libtorrent-trim.sh cmake-args 2))
 cmake -S /tmp/libtorrent-ns -B /tmp/libtorrent-build -G Ninja \
@@ -55,7 +55,7 @@ cargo test --workspace
 * **Linux**：用系统 C 链接器即可；发布包要求 glibc ≥ 2.35。本地构建/测试时 `RUSTFLAGS` 的 rpath 用于找到 libtorrent；发布包会把 libtorrent 等非系统运行时闭包放在 `nodestone` 旁。
 * **macOS**：需要 Xcode Command Line Tools；发布包为 arm64（macOS 15 构建，ad-hoc 签名、未公证），包内 dylib 闭包与可执行文件同目录，通过 `@executable_path` 解析。
 * **Windows**：使用 MSYS2 UCRT64 的 `gcc` 与 `x86_64-pc-windows-gnu` Rust 工具链；引擎构建脚本会把 libtorrent、OpenSSL 与 MinGW 运行时 DLL 复制到目标产物旁。示例：`export NODESTONE_LIBTORRENT_PREFIX=C:/path/to/lt-install; export NODESTONE_BOOST_PREFIX=C:/msys64/ucrt64; export NODESTONE_OPENSSL_PREFIX=C:/msys64/ucrt64`。
-* 依赖的 SDK 由 Cargo 按固定提交拉取；`.github/native-tag`（当前 `19bf278`）与 `Cargo.toml`/`Cargo.lock` 必须保持一致。开发时也可以 `workflow_dispatch` 的 `sdk_ref` 临时指定同一提交。
+* 依赖的 SDK 由 Cargo 按固定提交拉取；`.github/native-tag`（当前 `61afa39`）与 `Cargo.toml`/`Cargo.lock` 必须保持一致。开发时也可以 `workflow_dispatch` 的 `sdk_ref` 临时指定同一提交。
 
 ### 发布包内容（0.5.4）
 
@@ -181,7 +181,7 @@ provider 配置：默认使用 Compass 官方的四个命名空间（`minecraft`
 
 ## CI / 发布
 
-* `.github/native-tag`：配套 NodeStoneSDK 提交，内容为 `19bf2786733c27db8c3433ad1b0cb37981f19ef3`；`ci.yml`、`platform-tests.yml` 与 `release.yml` 的 SDK checkout 默认都用它；`Cargo.toml` 的 `nodestone-core` git rev 与 `Cargo.lock` 保持一致。下一次发布 SDK native tag 后再切换回 tag。
+* `.github/native-tag`：配套 NodeStoneSDK 提交，内容为 `61afa39c22db7d2a525e4d7ba4c1fe7f994788f0`；`ci.yml`、`platform-tests.yml` 与 `release.yml` 的 SDK checkout 默认都用它；`Cargo.toml` 的 `nodestone-core` git rev 与 `Cargo.lock` 保持一致。下一次发布 SDK native tag 后再切换回 tag。
 * `.github/workflows/ci.yml`：每次 push/PR 在 Linux x86_64（ubuntu-22.04）、Windows x86_64（UCRT64）、macOS arm64（macos-15）上从源码构建固定版本 libtorrent，运行 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings` 与 `cargo test --workspace --locked`。CI 不访问外部网络、不跑发布门。
 * `.github/workflows/platform-tests.yml`：仅手动触发，可选 `linux-arm64` / `macos-arm64` / `macos-x86_64` / `all`，执行同样的构建、lint 与测试；用于验证未纳入日常 CI 的架构。
 * `.github/workflows/release.yml`：推送 `v*` tag 时构建并发布四份 CLI 归档（见上）；`workflow_dispatch` 不填 `release_tag` 时只做构建与运行冒烟（dry-run），不创建 release。各 job 对同一 GitHub Release 并发安全地 `gh release view || gh release create --prerelease` 后 `gh release upload --clobber` 自己的归档与 `.sha256`。

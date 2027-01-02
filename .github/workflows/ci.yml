@@ -21,7 +21,7 @@ on:
   workflow_dispatch:
     inputs:
       sdk_ref:
-        description: "NodeStoneSDK ref to build against (default: 19bf2786733c27db8c3433ad1b0cb37981f19ef3)"
+        description: "NodeStoneSDK ref to build against (default: 61afa39c22db7d2a525e4d7ba4c1fe7f994788f0)"
         required: false
         type: string
 
@@ -31,7 +31,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: "1"
-  SDK_REF: 19bf2786733c27db8c3433ad1b0cb37981f19ef3
+  SDK_REF: 61afa39c22db7d2a525e4d7ba4c1fe7f994788f0
 
 jobs:
   linux:

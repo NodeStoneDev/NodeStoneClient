@@ -48,6 +48,8 @@ pub struct StartupOptions {
     pub upload_rate: Option<i64>,
     /// Seconds between manifest refreshes.
     pub refresh_interval: u64,
+    /// `--namespace` filter applied when `--seed all` expands to listings.
+    pub namespace: Option<String>,
 }
 
 /// A seed in the live seed set.
@@ -735,7 +737,20 @@ fn refresh_loop(shared: &Arc<Shared>, client: &Arc<Client>) {
                     autoseed::scan_catalog(shared, client);
                     let seeds = shared.startup.seeds.clone();
                     for target in seeds {
-                        let _ = seeds::seed_add(shared, &target, "startup");
+                        if target == "all" {
+                            // `--seed all`: every seedable torrent in the
+                            // manifest, optionally narrowed by `--namespace`.
+                            let listings = cached_listings(shared);
+                            let namespace = shared.startup.namespace.clone();
+                            for listing in listings.iter().filter(|l| {
+                                l.delivery_kind != "raw_file"
+                                    && namespace.as_deref().is_none_or(|want| l.namespace == want)
+                            }) {
+                                let _ = seeds::seed_add(shared, &listing.name, "startup");
+                            }
+                        } else {
+                            let _ = seeds::seed_add(shared, &target, "startup");
+                        }
                     }
                     let _ = view;
                 }

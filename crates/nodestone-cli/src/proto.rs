@@ -477,6 +477,7 @@ mod tests {
 
     fn listing(name: &str, kind: &str) -> TorrentListing {
         TorrentListing {
+            namespace: "minecraft".to_string(),
             torrenthash: "0".repeat(64),
             name: name.to_string(),
             delivery_kind: kind.to_string(),

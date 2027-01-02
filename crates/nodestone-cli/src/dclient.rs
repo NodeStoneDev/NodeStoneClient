@@ -548,6 +548,10 @@ pub fn spawn_resident(cli: &Cli, args: &crate::cli::DaemonArgs, ephemeral: bool)
     }
     extra.push("--refresh-interval".into());
     extra.push(args.refresh_interval.to_string().into());
+    if let Some(namespace) = &args.namespace {
+        extra.push("--namespace".into());
+        extra.push(namespace.into());
+    }
     if ephemeral {
         extra.push("--ephemeral".into());
     }

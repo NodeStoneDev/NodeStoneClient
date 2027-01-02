@@ -595,6 +595,9 @@ fn run_daemon_process(cli: &crate::cli::Cli, args: &DaemonArgs) -> Result<i32> {
         eprintln!("  refresh every {}s", args.refresh_interval);
         eprintln!("  seeds         {:?}", args.seed);
         eprintln!("  auto-seed     {:?}", args.auto_seed);
+        if let Some(namespace) = &args.namespace {
+            eprintln!("  namespace     {namespace} (for --seed all)");
+        }
         eprintln!("press Ctrl-C to stop");
     }
     let startup = crate::daemon::StartupOptions {
@@ -602,6 +605,7 @@ fn run_daemon_process(cli: &crate::cli::Cli, args: &DaemonArgs) -> Result<i32> {
         auto_seed: args.auto_seed.clone(),
         upload_rate: args.upload_rate,
         refresh_interval: args.refresh_interval,
+        namespace: args.namespace.clone(),
     };
     crate::daemon::serve(cli.clone(), startup, args.ephemeral)
 }
