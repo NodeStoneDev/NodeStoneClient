@@ -4,7 +4,7 @@ NodeStone 生态的 Minecraft Java 版下载 / 做种客户端。0.5 起直接�
 
 功能定位：**下载 Minecraft → 持续做种 → 作为 seeder 参与 BitTorrent v2 / DHT / PEX → 自动跟随清单更新并做种最新版本**。一个数据目录对应一个常驻 daemon（唯一打开 SDK 客户端的进程）；CLI、TUI 与内嵌 WebUI 都是它的前端，通过本机回环 HTTP 与事件流协作。协议与进程模型见 [docs/daemon.md](docs/daemon.md)。
 
-**状态：`0.6.0` 开发中（`0.6.0-pre.1` 待发布）；最近一次正式发布是 `0.5.4`。** 0.6.0 把 daemon 变成唯一打开 SDK 客户端的进程，CLI / TUI / 矩阵全部改走本机 HTTP + SSE，详见 [docs/daemon.md](docs/daemon.md)。0.5 为破坏性架构重写，迁移与设计记录见 [docs/0.5.0-rust-core.md](docs/0.5.0-rust-core.md) 和 SDK 的 `docs/rewrite-0.5.md`。
+**状态：`0.6.0-pre.1` 预发布；最近一次正式发布是 `0.5.4`。** 0.6.0 把 daemon 变成唯一打开 SDK 客户端的进程，CLI / TUI / 矩阵全部改走本机 HTTP + SSE，详见 [docs/daemon.md](docs/daemon.md)。0.5 为破坏性架构重写，迁移与设计记录见 [docs/0.5.0-rust-core.md](docs/0.5.0-rust-core.md) 和 SDK 的 `docs/rewrite-0.5.md`。
 
 ## 特性
 
@@ -57,7 +57,7 @@ cargo test --workspace
 * **Windows**：使用 MSYS2 UCRT64 的 `gcc` 与 `x86_64-pc-windows-gnu` Rust 工具链；引擎构建脚本会把 libtorrent、OpenSSL 与 MinGW 运行时 DLL 复制到目标产物旁。示例：`export NODESTONE_LIBTORRENT_PREFIX=C:/path/to/lt-install; export NODESTONE_BOOST_PREFIX=C:/msys64/ucrt64; export NODESTONE_OPENSSL_PREFIX=C:/msys64/ucrt64`。
 * 依赖的 SDK 由 Cargo 按固定提交拉取；`.github/native-tag`（当前 `61afa39`）与 `Cargo.toml`/`Cargo.lock` 必须保持一致。开发时也可以 `workflow_dispatch` 的 `sdk_ref` 临时指定同一提交。
 
-### 发布包内容（0.5.4，0.6.0 沿用同一结构）
+### 发布包内容（0.6.0-pre.1 预发布沿用 0.5.4 的包结构）
 
 * `nodestone-<版本>-windows-x64.zip`：`nodestone.exe` + 非系统 DLL 闭包（libtorrent、OpenSSL、MinGW 运行时等）+ `README.txt`、`VERSION`、`LICENSE`、`LICENSE-ip2region.md`。
 * `nodestone-<版本>-linux-x64.tar.gz`：`nodestone` + 非系统 `.so` 闭包（libtorrent 等；glibc 等系统库不打入）+ 同上文本文件；二进制带 `$ORIGIN` rpath。
@@ -152,7 +152,7 @@ provider 配置：默认使用 Compass 官方的四个命名空间（`minecraft`
 
 `daemon start` / `daemon status` 会打印形如 `http://127.0.0.1:<port>/?token=<token>` 的地址（token 也在 `<data-dir>/run/daemon.json` 里）。WebUI 由二进制内嵌，只绑回环，无账号体系；页面：Dashboard（速率、流量、额度、活动任务、近一小时统计图）、Torrents（清单、做种集、catalog，可下载/做种/暂停/恢复/移除）、Tasks（任务列表、进度、取消、结果）、Settings（热生效项编辑 + 只读的 daemon 段）、Auto-seed（预设编辑、激活、立即评估）、Events（SSE 事件流）。API 细节（`POST /api/rpc`、`GET /api/snapshot`、`GET /api/events`）见 [docs/daemon.md](docs/daemon.md)。
 
-## 已知限制（0.6.0 开发中）
+## 已知限制（0.6.0-pre.1）
 
 * 磁力链接投递暂不支持；仅有磁力链接的种子返回明确错误。
 * daemon 内下载、做种与 auto-seed 都经过同一个 SDK session 串行执行（`client_gate`）：并发提交的下载任务会排队，前一个下载结束才轮到下一个，其间任务状态为 `queued`/`running` 但进度不动。
@@ -162,10 +162,10 @@ provider 配置：默认使用 Compass 官方的四个命名空间（`minecraft`
 * Linux 包要求 glibc ≥ 2.35；Windows 使用 MinGW UCRT64 工具链，产物不依赖 MSVCRT 运行库。
 * 诊断日志只记录客户端可见的事件与采样：直链 HTTP 的 hop、重定向、响应和重试会被记录，但不记录 DNS/TCP/TLS 握手细节；libtorrent 内部事件通过其 alert 队列采集，`piece_finished` 等事件取决于 libtorrent 自身的告警设置。
 
-## 验证范围（2027-01-02，0.6.0 开发版）
+## 验证范围（2027-01-02，0.6.0-pre.1）
 
-* 0.6.0 daemon 架构（未发布，`0.6.0-pre.1` 待发布）：daemon 成为唯一打开 SDK 客户端的进程，CLI/TUI/矩阵全部改走本机 HTTP + SSE；新增任务引擎、做种集、settings 热生效、catalog、auto-seed 预设与轮换、内嵌 WebUI。本机通过：`cargo fmt --all -- --check`、`cargo clippy --offline --workspace --all-targets -- -D warnings`（无警告）、`cargo test --workspace --offline`（CLI 51 单测 + 12 集成 daemon_e2e + 2 集成 download_logging、diagnostics 14、matrix 20 单测 + 集成 14 + 日志 1 + 超时 2，共 116 项全绿）。daemon 集成测试真起 daemon 子进程 + 本地 HTTP provider + 本地签名清单，覆盖 direct_file 下载与 shutdown、`task.cancel` 与前端断开取消、重复提交合并、两个并发下载共享同一 torrent 时都完成、下载期间挂起并恢复重叠种子、torrent 经 `web_seed_mirrors` 下载并做种与 `seed.remove`/未知名字 `not_found`、ephemeral 空闲退出、auto-seed 跨 revision 轮换并自动删文件、401 鉴权。手工冒烟：临时数据目录 `daemon start` → `daemon status` → WebUI `GET /?token=…` 返回页面、错误 token 401 → `daemon stop`。三平台 CI（Linux/Windows/macOS）已在提交 4b57ead 上全绿（40c8cc6 仅在本地、尚未推送，CI 未跑）；真实网络结果见下一条，多节点（Linux）与跨公网回归仍未跑。
-* 本地真实网络验证（2027-01-02，0.6.0 开发版，compass.nodest.one 的 `v012`/`minecraft` 命名空间，清单 revision 14→17）：`daemon start --seed minecraft-1.0-release` → 下载 487 文件 51.3 MiB 0 失败并做种；`download minecraft-26.2-release` / `26.3-release` / `26.4-release` 单任务各 0 失败（5194 / 5267 / 5525 文件）；三者并发提交同样 0 失败；auto-seed 预设（`max_total_bytes` 2 GiB、`stable_only`、`auto_download`）在真实清单上一轮把 26.2/26.3/26.4 全部下载并 `finished`，0 失败。WebUI `GET /?token=…` 200、错误 token 的 `/api/snapshot` 401，长下载期间快照响应约 0.1 秒。重叠种子路径复验：先 `seed minecraft-26.3-release`（finished）再 `download minecraft-26.4-release` → 任务 done、ok=5525、failed=0，任务 lines 显示 `resumed seed minecraft-26.3-release`，结束后种子集仍有 26.3 且 source 仍为 `seed`（修复前该路径实测 8 文件失败）。
+* 0.6.0 daemon 架构（`0.6.0-pre.1` 预发布）：daemon 成为唯一打开 SDK 客户端的进程，CLI/TUI/矩阵全部改走本机 HTTP + SSE；新增任务引擎、做种集、settings 热生效、catalog、auto-seed 预设与轮换、内嵌 WebUI。本机通过：`cargo fmt --all -- --check`、`cargo clippy --offline --workspace --all-targets -- -D warnings`（无警告）、`cargo test --workspace --offline`（CLI 51 单测 + 12 集成 daemon_e2e + 2 集成 download_logging、diagnostics 14、matrix 20 单测 + 集成 14 + 日志 1 + 超时 2，共 116 项全绿）。daemon 集成测试真起 daemon 子进程 + 本地 HTTP provider + 本地签名清单，覆盖 direct_file 下载与 shutdown、`task.cancel` 与前端断开取消、重复提交合并、两个并发下载共享同一 torrent 时都完成、下载期间挂起并恢复重叠种子、torrent 经 `web_seed_mirrors` 下载并做种与 `seed.remove`/未知名字 `not_found`、ephemeral 空闲退出、auto-seed 跨 revision 轮换并自动删文件、401 鉴权。手工冒烟：临时数据目录 `daemon start` → `daemon status` → WebUI `GET /?token=…` 返回页面、错误 token 401 → `daemon stop`。三平台 CI（Linux/Windows/macOS）已在提交 4b57ead 上全绿（40c8cc6 与文档提交已推送，CI 在文档提交上复验）；真实网络结果见下一条，多节点（Linux）与跨公网回归仍未跑。
+* 本地真实网络验证（2027-01-02，0.6.0-pre.1，compass.nodest.one 的 `v012`/`minecraft` 命名空间，清单 revision 14→17）：`daemon start --seed minecraft-1.0-release` → 下载 487 文件 51.3 MiB 0 失败并做种；`download minecraft-26.2-release` / `26.3-release` / `26.4-release` 单任务各 0 失败（5194 / 5267 / 5525 文件）；三者并发提交同样 0 失败；auto-seed 预设（`max_total_bytes` 2 GiB、`stable_only`、`auto_download`）在真实清单上一轮把 26.2/26.3/26.4 全部下载并 `finished`，0 失败。WebUI `GET /?token=…` 200、错误 token 的 `/api/snapshot` 401，长下载期间快照响应约 0.1 秒。重叠种子路径复验：先 `seed minecraft-26.3-release`（finished）再 `download minecraft-26.4-release` → 任务 done、ok=5525、failed=0，任务 lines 显示 `resumed seed minecraft-26.3-release`，结束后种子集仍有 26.3 且 source 仍为 `seed`（修复前该路径实测 8 文件失败）。
 * 0.5.4 新增下载速度曲线：TUI 下载时在主区域底部显示 `SPEED` 面板（当前/峰值/平均速率），日志 footer 记录 `speed_curves` 供 `log inspect` 查看（JSON 与柱状图），非 `--quiet` 下载结束在 stderr 输出一行曲线；短下载也会在结束时记录最终 totals 快照，保证日志曲线不缺失。本机 `cargo test --workspace --locked` 全量通过（CLI 38 单测 + 2 集成、diagnostics 14、matrix 18 单测 + 14 集成 + 日志 1 + 超时 2），fmt 与 clippy `-D warnings` 通过。
 * SDK 0.5.2 已发布 `native-v0.5.2`；新增下载限速与 peer/web-seed 开关（默认 WebSeed 连接数 64）、完整诊断事件与快照接口。Client 0.5.2 使用同一 tag。
 * 本机测试（2026-12-26）覆盖诊断日志 crate、CLI 端到端（直链下载、持久开关、显式日志与关闭行为）、matrix plain 引擎日志、SDK 引擎事件/限速测试与 C ABI 测试：Client 全量 71 项测试通过（CLI 29、下载日志端到端 2、diagnostics 6、matrix 单测 18、matrix 集成 14、timeout 2）；SDK engine 18 项、core 与 C ABI 全部套件通过。CI 使用 Linux/Windows/macOS 构建后复验。

@@ -1,6 +1,6 @@
 # PENDING
 
-0.5.4 发布之后（含 0.6.0 开发中）仍然明确的待办与已知取舍。0.5 的设计和不变量见
+0.5.4 发布之后（含 0.6.0 预发布）仍然明确的待办与已知取舍。0.5 的设计和不变量见
 [0.5.0-rust-core.md](0.5.0-rust-core.md)；当前版本对使用者的限制以根
 [README](../README.md) 的“已知限制”为准。旧的 0.4 预构建原生包流程记录保留在
 [sdk-upgrade.md](sdk-upgrade.md)，仅作历史参考。
@@ -37,4 +37,4 @@ daemon 已改为"一个数据目录一个常驻实例"的进程模型：`nodesto
 
 - `daemon start --seed minecraft-1.0-release` 下载 487 文件 51.3 MiB 0 失败并做种；`download minecraft-26.2/26.3/26.4-release` 单任务与三版本并发均 0 失败；auto-seed（`max_total_bytes` 2 GiB、`stable_only`、`auto_download`）在真实清单上一轮全部 done/finished；WebUI 与 token 鉴权正常，长下载期间快照响应约 0.1 秒。
 - 重叠种子：先 `seed minecraft-26.3-release` 再 `download minecraft-26.4-release` → done / ok=5525 / failed=0，任务 lines 记录 `resumed seed minecraft-26.3-release`，结束后 26.3 仍在种子集且 source 为 `seed`。修复前该路径引擎报 `duplicate torrent`、实测 8 文件失败；提交 40c8cc6 改为下载期间临时挂起重叠种子、结束后按原 source 恢复。
-- 三平台 CI 在 0.6.0 开发版提交 4b57ead 上通过；40c8cc6 尚未推送，CI 未跑。
+- 三平台 CI 在 0.6.0 开发版提交 4b57ead 上通过；40c8cc6 已推送，CI 结论见 GitHub Actions 记录。
