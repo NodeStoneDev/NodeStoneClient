@@ -196,7 +196,9 @@ pub fn run_download(
         log.event("download", "torrent_selected", json!({"hash": hash}));
     }
     line(hooks, &format!("resolving {hash} ..."));
-    let delivery = client.get_torrent(&hash)?;
+    // Direct files are fetched inside get_torrent, so the cancel handle must
+    // reach it; otherwise a running direct-file task cannot be cancelled.
+    let delivery = client.get_torrent_with_cancel(&hash, cancel)?;
     let meta = delivery.meta;
     line(
         hooks,

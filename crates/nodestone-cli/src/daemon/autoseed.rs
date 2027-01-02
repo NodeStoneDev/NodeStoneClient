@@ -18,6 +18,37 @@ fn source_prefix(preset: &str) -> String {
     format!("auto-seed:{preset}")
 }
 
+/// Resolves one catalog `rel_path` under `content_path`, refusing any path
+/// that is absolute or walks upwards.
+fn catalog_file_path(content_path: &std::path::Path, rel_path: &str) -> Option<std::path::PathBuf> {
+    if rel_path.is_empty() {
+        return None;
+    }
+    let mut path = content_path.to_path_buf();
+    for segment in rel_path.split(['/', '\\']) {
+        if segment.is_empty() || segment == "." || segment == ".." {
+            return None;
+        }
+        path.push(segment);
+    }
+    Some(path)
+}
+
+/// Removes directories left empty after deleting a file, stopping at `root`
+/// and never touching it.
+fn prune_empty_dirs(file: &std::path::Path, root: &std::path::Path) {
+    let mut current = file.parent();
+    while let Some(directory) = current {
+        if directory == root || !directory.starts_with(root) {
+            break;
+        }
+        if std::fs::remove_dir(directory).is_err() {
+            break;
+        }
+        current = directory.parent();
+    }
+}
+
 /// Payload size for a listing, resolved through the catalog, the size cache,
 /// or (last resort) the torrent metadata. Unknown sizes count as 0 so a
 /// preset with a cap never removes a torrent just because metadata was slow.
@@ -233,23 +264,54 @@ pub fn evaluate(shared: &Arc<Shared>, client: &Client) {
         return;
     }
     for (hash, _source) in &evicted {
-        let path = {
+        let files = {
             let core = shared.lock();
             match core.catalog.get(hash) {
                 Some(entry) if entry.source == "auto-seed" && entry.present => {
-                    Some(std::path::Path::new(&entry.content_path).join(&entry.name))
+                    let root = std::path::PathBuf::from(&entry.content_path);
+                    Some(
+                        entry
+                            .files
+                            .iter()
+                            .filter_map(|rel_path| catalog_file_path(&root, rel_path))
+                            // Refuse to touch anything outside the download directory.
+                            .filter(|path| path.starts_with(&shared.download_dir))
+                            .collect::<Vec<_>>(),
+                    )
                 }
                 _ => None,
             }
         };
-        let Some(path) = path else {
+        let Some(files) = files else {
             continue;
         };
-        // Refuse to touch anything outside the download directory.
-        if !path.starts_with(&shared.download_dir) {
+        if files.is_empty() {
             continue;
         }
-        if std::fs::remove_dir_all(&path).is_ok() {
+        let mut removed = 0usize;
+        let mut failures = 0usize;
+        for path in &files {
+            match std::fs::remove_file(path) {
+                Ok(()) => {
+                    removed += 1;
+                    prune_empty_dirs(path, &shared.download_dir);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    removed += 1;
+                }
+                Err(error) => {
+                    failures += 1;
+                    eprintln!("auto-seed: cannot remove {}: {error}", path.display());
+                }
+            }
+        }
+        if failures > 0 {
+            eprintln!(
+                "auto-seed: kept {hash} in the catalog, {failures} file(s) could not be removed"
+            );
+            continue;
+        }
+        {
             let mut core = shared.lock();
             if let Some(entry) = core.catalog.get_mut(hash) {
                 entry.present = false;
@@ -259,5 +321,6 @@ pub fn evaluate(shared: &Arc<Shared>, client: &Client) {
             drop(core);
             super::save_catalog_file(&shared.catalog_path(), &catalog);
         }
+        eprintln!("auto-seed: removed {removed} file(s) of evicted torrent {hash}");
     }
 }

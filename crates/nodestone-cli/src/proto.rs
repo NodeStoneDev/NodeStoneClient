@@ -412,10 +412,17 @@ pub fn namespace_prefix(namespace: &str) -> String {
         .to_string()
 }
 
-/// The version segment of `<prefix>-<version>-full`, if the name follows it.
+/// The version segment of a listing name: `<prefix>-<version>-release` for
+/// current Minecraft seeds, the legacy `<prefix>-<version>-full`, or
+/// `<prefix>-<mc version>-<loader version>` for modloader seeds. Anything
+/// else after the prefix (snapshots, legacy quarters) is returned as is, so
+/// `is_stable_version` can reject it.
 pub fn version_of<'a>(name: &'a str, prefix: &str) -> Option<&'a str> {
     let rest = name.strip_prefix(prefix)?.strip_prefix('-')?;
-    let version = rest.strip_suffix("-full")?;
+    let version = rest
+        .strip_suffix("-release")
+        .or_else(|| rest.strip_suffix("-full"))
+        .unwrap_or(rest);
     if version.is_empty() {
         None
     } else {
@@ -423,14 +430,19 @@ pub fn version_of<'a>(name: &'a str, prefix: &str) -> Option<&'a str> {
     }
 }
 
-/// A release version: only digits and dots.
+/// A stable version: numeric dot-separated components, optionally a second
+/// numeric group after a dash for modloader seeds (`<mc>-<loader>`).
+/// Pre-releases, snapshots and legacy quarters contain letters and fail.
 pub fn is_stable_version(version: &str) -> bool {
-    !version.is_empty() && version.chars().all(|c| c.is_ascii_digit() || c == '.')
+    !version.is_empty()
+        && version
+            .split('-')
+            .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit() || c == '.'))
 }
 
 fn numeric_parts(version: &str) -> Vec<u64> {
     version
-        .split('.')
+        .split(['.', '-'])
         .map(|part| part.parse::<u64>().unwrap_or(0))
         .collect()
 }
@@ -452,6 +464,7 @@ pub fn select_window<'a>(
     let prefix = namespace_prefix(&preset.namespace);
     let mut candidates: Vec<(&TorrentListing, &str)> = listings
         .iter()
+        .filter(|listing| listing.namespace == preset.namespace)
         .filter(|listing| listing.delivery_kind != "raw_file")
         .filter_map(|listing| version_of(&listing.name, &prefix).map(|version| (listing, version)))
         .filter(|(_, version)| !preset.stable_only || is_stable_version(version))
@@ -485,6 +498,11 @@ mod tests {
             magnet: None,
             total_size: -1,
         }
+    }
+
+    fn in_namespace(mut listing: TorrentListing, namespace: &str) -> TorrentListing {
+        listing.namespace = namespace.to_string();
+        listing
     }
 
     #[test]
@@ -538,12 +556,89 @@ mod tests {
             ..AutoSeedPreset::default()
         };
         let listings = vec![
-            listing("minecraft-1.21.4-full", "url"),
-            listing("fabric-0.16.0-full", "url"),
+            listing("minecraft-1.21.4-release", "url"),
+            in_namespace(listing("fabric-1.21.4-0.20.1", "url"), "modloader_fabric"),
+            in_namespace(
+                listing("fabric-1.21.4-0.20.2-beta", "url"),
+                "modloader_fabric",
+            ),
         ];
         let window = select_window(&listings, &preset, |_| 1);
         assert_eq!(window.len(), 1);
-        assert_eq!(window[0].name, "fabric-0.16.0-full");
+        assert_eq!(window[0].name, "fabric-1.21.4-0.20.1");
+    }
+
+    #[test]
+    fn release_names_select_and_snapshots_are_not_stable() {
+        // Names as the real compass manifests publish them.
+        let listings = vec![
+            listing("minecraft-1.0-release", "url"),
+            listing("minecraft-26.4-release", "url"),
+            listing("minecraft-26.3-release", "url"),
+            listing("minecraft-snapshots-2026Q4", "url"),
+            listing("minecraft-legacy-2009Q2", "url"),
+            listing("minecraft-1.21.4-pre1", "url"),
+        ];
+        let mut preset = AutoSeedPreset::default();
+        let window = select_window(&listings, &preset, |_| 100);
+        let names: Vec<&str> = window.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "minecraft-26.4-release",
+                "minecraft-26.3-release",
+                "minecraft-1.0-release"
+            ]
+        );
+        preset.stable_only = false;
+        preset.max_total_bytes = 0;
+        let all = select_window(&listings, &preset, |_| 100);
+        let names: Vec<&str> = all.iter().map(|l| l.name.as_str()).collect();
+        assert!(names.contains(&"minecraft-snapshots-2026Q4"));
+        assert!(names.contains(&"minecraft-legacy-2009Q2"));
+        assert!(names.contains(&"minecraft-1.21.4-pre1"));
+        assert_eq!(names.len(), 6);
+    }
+
+    #[test]
+    fn modloader_real_names_order_by_minecraft_version() {
+        let listings = vec![
+            in_namespace(listing("fabric-1.21-0.20.1", "url"), "modloader_fabric"),
+            in_namespace(listing("fabric-1.21.10-0.20.1", "url"), "modloader_fabric"),
+            in_namespace(listing("fabric-26.4.1-0.20.1", "url"), "modloader_fabric"),
+            in_namespace(listing("fabric-26.4-0.20.1", "url"), "modloader_fabric"),
+            in_namespace(
+                listing("neoforge-26.4.1-26.4.1.11-beta", "url"),
+                "modloader_neoforge",
+            ),
+            in_namespace(
+                listing("neoforge-26.3-26.3.0.122", "url"),
+                "modloader_neoforge",
+            ),
+            listing("minecraft-26.4-release", "url"),
+        ];
+        let preset = AutoSeedPreset {
+            namespace: "modloader_fabric".into(),
+            ..AutoSeedPreset::default()
+        };
+        let window = select_window(&listings, &preset, |_| 1);
+        let names: Vec<&str> = window.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "fabric-26.4.1-0.20.1",
+                "fabric-26.4-0.20.1",
+                "fabric-1.21.10-0.20.1",
+                "fabric-1.21-0.20.1"
+            ]
+        );
+        let neoforge = AutoSeedPreset {
+            namespace: "modloader_neoforge".into(),
+            ..AutoSeedPreset::default()
+        };
+        let window = select_window(&listings, &neoforge, |_| 1);
+        let names: Vec<&str> = window.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(names, vec!["neoforge-26.3-26.3.0.122"]);
     }
 
     #[test]
