@@ -45,6 +45,8 @@ struct Route {
     hang: Option<Duration>,
     /// Answer HTTP Range requests (needed by libtorrent web seeds).
     range: bool,
+    /// Delay before the response is written, so two downloads overlap.
+    delay: Option<Duration>,
 }
 
 impl Route {
@@ -54,6 +56,7 @@ impl Route {
             body,
             hang: None,
             range: true,
+            delay: None,
         }
     }
 
@@ -64,6 +67,19 @@ impl Route {
             body,
             hang: Some(Duration::from_secs(120)),
             range: true,
+            delay: None,
+        }
+    }
+
+    /// Answers normally, but only after `delay`: keeps one download in flight
+    /// long enough for another task to start.
+    fn delayed(body: Vec<u8>, delay: Duration) -> Self {
+        Self {
+            status: 200,
+            body,
+            hang: None,
+            range: true,
+            delay: Some(delay),
         }
     }
 
@@ -73,6 +89,7 @@ impl Route {
             body: b"not found".to_vec(),
             hang: None,
             range: false,
+            delay: None,
         }
     }
 }
@@ -184,6 +201,9 @@ fn handle_request(mut stream: TcpStream, routes: &Mutex<RouteMap>, seen: &Mutex<
         .get(&path)
         .cloned()
         .unwrap_or_else(Route::not_found);
+    if let Some(delay) = route.delay {
+        thread::sleep(delay);
+    }
 
     let mut status = route.status;
     let mut body = route.body.clone();
@@ -1727,4 +1747,112 @@ fn unauthorized_requests_are_rejected() {
     assert_eq!(status, 200, "snapshot with token: {text}");
     let snapshot: Value = serde_json::from_str(&text).expect("snapshot JSON");
     assert_eq!(snapshot["daemon"]["state"], "ready", "snapshot: {snapshot}");
+}
+
+#[test]
+fn concurrent_downloads_sharing_a_torrent_both_finish() {
+    // Two releases share a file. The manifest maps the shared URL to the
+    // newer torrent, so downloading the older release also adds the newer
+    // torrent to the engine. Regression point: with both tasks running at
+    // once on the one SDK client, the second add failed with "duplicate
+    // torrent" and the shared target file was written concurrently.
+    let shared = b"shared payload across releases".to_vec();
+    let extra = b"extra payload only in the newer release".to_vec();
+    let old = build_v2_torrent(
+        "mc-1.0",
+        &[TorrentFile {
+            segments: vec!["fixture.invalid", "fixture", "shared.txt"],
+            content: shared.clone(),
+        }],
+    );
+    let new = build_v2_torrent(
+        "mc-1.1",
+        &[
+            TorrentFile {
+                segments: vec!["fixture.invalid", "fixture", "shared.txt"],
+                content: shared.clone(),
+            },
+            TorrentFile {
+                segments: vec!["fixture.invalid", "fixture", "extra.txt"],
+                content: extra.clone(),
+            },
+        ],
+    );
+    let manifest = torrents_manifest(&[(&old, "mc-1.0"), (&new, "mc-1.1")]);
+    // The shared URL resolves to the newer torrent, the regression condition.
+    let shared_nsfid = nsfid_from_url("http://fixture.invalid/fixture/shared.txt")
+        .expect("nsfid of the shared file URL");
+    assert_eq!(
+        manifest["nsci"]["raw_kv"].get(&shared_nsfid),
+        Some(&json!(new.hash)),
+        "manifest fixture maps the shared file to the newer torrent: {manifest}"
+    );
+
+    let old_torrent = old.bytes.clone();
+    let new_torrent = new.bytes.clone();
+    let shared_served = shared.clone();
+    let extra_served = extra.clone();
+    let daemon = RunningDaemon::start(
+        "concurrent",
+        manifest,
+        false,
+        quiet_settings(),
+        move |server| {
+            server.route("/fixtures/mc-1.0.torrent", Route::ok(old_torrent));
+            server.route("/fixtures/mc-1.1.torrent", Route::ok(new_torrent));
+            // Hold the payload long enough that the second task reaches the
+            // engine while the first one still has the torrent loaded.
+            server.route(
+                "/mirror-x/shared.txt",
+                Route::delayed(shared_served, Duration::from_millis(900)),
+            );
+            server.route("/mirror-x/extra.txt", Route::ok(extra_served));
+        },
+    );
+    daemon.wait_manifest();
+
+    let first = daemon
+        .rpc(
+            "task.submit",
+            json!({"kind": "download", "params": {"hash": old.hash}}),
+        )
+        .expect("submit older release");
+    let second = daemon
+        .rpc(
+            "task.submit",
+            json!({"kind": "download", "params": {"hash": new.hash}}),
+        )
+        .expect("submit newer release");
+    assert_eq!(first["merged"], false, "older submit: {first}");
+    assert_eq!(second["merged"], false, "newer submit: {second}");
+    assert_ne!(
+        first["id"], second["id"],
+        "the two releases must run separately"
+    );
+
+    let older = daemon.wait_task(first["id"].as_u64().expect("older task id"));
+    assert_eq!(older["status"], "done", "older release task: {older}");
+    assert_eq!(older["result"]["failed"], 0, "older result: {older}");
+    let newer = daemon.wait_task(second["id"].as_u64().expect("newer task id"));
+    assert_eq!(newer["status"], "done", "newer release task: {newer}");
+    assert_eq!(newer["result"]["failed"], 0, "newer result: {newer}");
+
+    assert_eq!(
+        fs::read(
+            daemon
+                .download_dir
+                .join("fixture.invalid/fixture/shared.txt")
+        )
+        .expect("shared file"),
+        shared
+    );
+    assert_eq!(
+        fs::read(
+            daemon
+                .download_dir
+                .join("fixture.invalid/fixture/extra.txt")
+        )
+        .expect("extra file"),
+        extra
+    );
 }

@@ -151,6 +151,12 @@ pub fn scan_catalog(shared: &Arc<Shared>, client: &Client) {
 
 /// Runs one evaluation pass over every active preset.
 pub fn evaluate(shared: &Arc<Shared>, client: &Client) {
+    let _gate = shared.client_gate();
+    evaluate_locked(shared, client);
+}
+
+/// [`evaluate`] for callers that already hold [`Shared::client_gate`].
+pub(super) fn evaluate_locked(shared: &Arc<Shared>, client: &Client) {
     let (active, presets, exclude, manifest) = {
         let core = shared.lock();
         let active = core.settings.auto_seed.active.clone();
@@ -224,7 +230,7 @@ pub fn evaluate(shared: &Arc<Shared>, client: &Client) {
                 .unwrap_or(false);
         if complete {
             if let Ok(delivery) = client.get_torrent(hash) {
-                let _ = seeds::seed_now(shared, client, &delivery.meta, source);
+                let _ = seeds::seed_now_locked(shared, client, &delivery.meta, source);
             }
             continue;
         }

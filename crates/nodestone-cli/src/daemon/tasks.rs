@@ -388,24 +388,39 @@ fn download_task(
     // Per-task overrides of the network switches are applied to a throwaway
     // option copy only while this task runs; the shared client keeps the
     // settings.json values otherwise.
-    let outcome = run_download(
-        &client,
-        &shared.cache_dir,
-        &shared.download_dir,
-        &params,
-        &session,
-        &handle.cancel,
-        &hooks,
-    );
-    if session.is_logging() {
-        shared
-            .sinks
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&std::thread::current().id());
-        let _ = client.take_engine_diagnostics_events();
-        let _ = client.set_engine_diagnostics(false);
-    }
+    // The SDK client has one engine session: downloads run one at a time so
+    // two tasks never add the same torrent hash at once or write the same
+    // target file concurrently.
+    let outcome = {
+        // Waiting for the gate gives up on cancel, so a queued task can still
+        // be cancelled while another download owns the engine.
+        let Some(_gate) = shared.client_gate_cancellable(&handle.cancel) else {
+            session.finish(
+                TASK_CANCELLED_CODE,
+                Some("cancelled before the download started"),
+            );
+            return Err((TASK_CANCELLED_CODE, "cancelled".to_string()));
+        };
+        let outcome = run_download(
+            &client,
+            &shared.cache_dir,
+            &shared.download_dir,
+            &params,
+            &session,
+            &handle.cancel,
+            &hooks,
+        );
+        if session.is_logging() {
+            shared
+                .sinks
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(&std::thread::current().id());
+            let _ = client.take_engine_diagnostics_events();
+            let _ = client.set_engine_diagnostics(false);
+        }
+        outcome
+    };
     match outcome {
         Ok(outcome) => {
             if let Some(done) = &outcome.download {

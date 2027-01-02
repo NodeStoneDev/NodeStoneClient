@@ -153,6 +153,11 @@ pub struct Shared {
     pub ready: AtomicBool,
     pub shutdown: CancelHandle,
     pub refresh_lock: Mutex<()>,
+    /// Serializes SDK engine work (downloads, seeding) across tasks: the SDK
+    /// client has one libtorrent session, so two tasks adding the same
+    /// torrent hash at once make the engine reject the second add and write
+    /// the same target file concurrently.
+    pub client_gate: Mutex<()>,
     pub disconnect_tx: UnboundedSender<String>,
     /// Torrent payload sizes resolved so far (auto-seed window math).
     pub size_cache: Mutex<HashMap<String, i64>>,
@@ -168,6 +173,45 @@ impl Shared {
         self.core
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Locks the SDK engine gate; see [`Shared::client_gate`].
+    pub fn client_gate(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.client_gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Like [`Shared::client_gate`], but `None` while a task is using the
+    /// engine, so background loops can skip a round instead of stalling.
+    pub fn try_client_gate(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
+        match self.client_gate.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
+    }
+
+    /// Waits for the SDK engine gate, giving up when `cancel` fires so a
+    /// queued task can be cancelled while another download holds the engine.
+    pub fn client_gate_cancellable(
+        &self,
+        cancel: &CancelHandle,
+    ) -> Option<std::sync::MutexGuard<'_, ()>> {
+        loop {
+            if cancel.is_cancelled() {
+                return None;
+            }
+            match self.client_gate.try_lock() {
+                Ok(guard) => return Some(guard),
+                Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                    return Some(poisoned.into_inner())
+                }
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+            }
+        }
     }
 
     pub fn client(&self) -> std::result::Result<Arc<Client>, crate::proto::RpcError> {
@@ -465,6 +509,7 @@ pub fn serve(cli: Cli, startup: StartupOptions, ephemeral: bool) -> Result<i32> 
         ready: AtomicBool::new(false),
         shutdown: CancelHandle::new(),
         refresh_lock: Mutex::new(()),
+        client_gate: Mutex::new(()),
         disconnect_tx,
         size_cache: Mutex::new(HashMap::new()),
         sinks: Arc::new(Mutex::new(HashMap::new())),
@@ -704,6 +749,14 @@ pub fn refresh_now(
     shared: &Shared,
     client: &Client,
 ) -> std::result::Result<ManifestView, nodestone_core::Error> {
+    refresh_now_locked(shared, client)
+}
+
+/// [`refresh_now`] body; safe to call with [`Shared::client_gate`] held.
+pub fn refresh_now_locked(
+    shared: &Shared,
+    client: &Client,
+) -> std::result::Result<ManifestView, nodestone_core::Error> {
     let _guard = shared
         .refresh_lock
         .lock()
@@ -754,7 +807,11 @@ fn refresh_loop(shared: &Arc<Shared>, client: &Arc<Client>) {
                     }
                     let _ = view;
                 }
-                autoseed::evaluate(shared, client);
+                // Seeding waits for the engine gate; while a download holds it
+                // this round is skipped so the refresh loop keeps ticking.
+                if let Some(_gate) = shared.try_client_gate() {
+                    autoseed::evaluate_locked(shared, client);
+                }
             }
             Err(error) if error.code == ErrorCode::Cancelled => return,
             Err(error) => {

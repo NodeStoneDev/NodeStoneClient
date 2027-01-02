@@ -47,6 +47,17 @@ pub fn seed_now(
     meta: &TorrentMeta,
     source: &str,
 ) -> Result<SeedView> {
+    let _gate = shared.client_gate();
+    seed_now_locked(shared, client, meta, source)
+}
+
+/// [`seed_now`] for callers that already hold [`Shared::client_gate`].
+pub fn seed_now_locked(
+    shared: &Arc<Shared>,
+    client: &Client,
+    meta: &TorrentMeta,
+    source: &str,
+) -> Result<SeedView> {
     let content = content_path(shared);
     let seed_hash = client.seed_torrent(&meta.torrent_file, Some(&content))?;
     let hash = seed_hash.to_ascii_lowercase();
@@ -174,6 +185,16 @@ pub fn seed_add(
     target: &str,
     source: &str,
 ) -> std::result::Result<Value, RpcError> {
+    let _gate = shared.client_gate();
+    seed_add_locked(shared, target, source)
+}
+
+/// [`seed_add`] for callers that already hold [`Shared::client_gate`].
+pub fn seed_add_locked(
+    shared: &Arc<Shared>,
+    target: &str,
+    source: &str,
+) -> std::result::Result<Value, RpcError> {
     let target = target.trim();
     if target.is_empty() {
         return Err(RpcError::invalid_argument("seed.add needs a name or hash"));
@@ -183,7 +204,7 @@ pub fn seed_add(
     let mut found = match_target(&listings, target);
     if matches!(found, TargetMatch::Missing) {
         // The cached manifest may predate the requested name; refresh once.
-        super::refresh_now(shared, &client).map_err(sdk_error)?;
+        super::refresh_now_locked(shared, &client).map_err(sdk_error)?;
         listings = super::cached_listings(shared);
         found = match_target(&listings, target);
     }
@@ -226,7 +247,7 @@ pub fn seed_add(
         if source == "seed" {
             shared.lock().exclude.remove(&hash);
         }
-        let view = seed_now(shared, &client, &meta, source).map_err(sdk_error)?;
+        let view = seed_now_locked(shared, &client, &meta, source).map_err(sdk_error)?;
         Ok(json!({
             "hash": hash,
             "name": view.status.name,
