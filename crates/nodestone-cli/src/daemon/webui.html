@@ -1,0 +1,874 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NodeStone daemon</title>
+<style>
+  :root {
+    --bg: #101318;
+    --panel: #171b22;
+    --panel-2: #1d222b;
+    --line: #2a313d;
+    --fg: #e6e9ef;
+    --dim: #8a93a3;
+    --blue: #5b9cff;
+    --blue-dim: #2d4a7a;
+    --green: #4cc38a;
+    --amber: #e0af68;
+    --red: #f7768e;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; height: 100%; }
+  body {
+    background: var(--bg); color: var(--fg);
+    font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  header {
+    display: flex; align-items: center; gap: 16px;
+    padding: 10px 18px; border-bottom: 1px solid var(--line);
+    background: var(--panel); position: sticky; top: 0; z-index: 5;
+  }
+  header h1 { font-size: 14px; margin: 0; font-weight: 600; letter-spacing: .3px; }
+  header .pills { display: flex; gap: 8px; flex-wrap: wrap; margin-left: auto; }
+  .pill {
+    font-family: var(--mono); font-size: 11px; color: var(--dim);
+    border: 1px solid var(--line); border-radius: 999px; padding: 2px 9px;
+    white-space: nowrap;
+  }
+  .pill b { color: var(--fg); font-weight: 500; }
+  nav { display: flex; gap: 2px; padding: 0 12px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  nav button {
+    background: none; border: 0; color: var(--dim); padding: 9px 14px;
+    font: inherit; cursor: pointer; border-bottom: 2px solid transparent;
+  }
+  nav button:hover { color: var(--fg); }
+  nav button.active { color: var(--fg); border-bottom-color: var(--blue); }
+  main { padding: 16px 18px 40px; max-width: 1280px; margin: 0 auto; }
+  section { display: none; }
+  section.active { display: block; }
+  h2 { font-size: 13px; font-weight: 600; margin: 18px 0 8px; color: var(--fg); }
+  h2:first-child { margin-top: 0; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+  .card {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
+    padding: 10px 12px;
+  }
+  .card .k { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .5px; }
+  .card .v { font-family: var(--mono); font-size: 18px; margin-top: 2px; }
+  .card .s { color: var(--dim); font-family: var(--mono); font-size: 11px; margin-top: 1px; }
+  table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+  th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  th { color: var(--dim); font-weight: 500; font-size: 11px; text-transform: uppercase; letter-spacing: .4px; background: var(--panel-2); }
+  tr:last-child td { border-bottom: 0; }
+  td.mono, .mono { font-family: var(--mono); font-size: 12px; }
+  td.dim, .dim { color: var(--dim); }
+  td.num, th.num { text-align: right; font-family: var(--mono); }
+  .empty { color: var(--dim); padding: 14px; text-align: center; }
+  .toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
+  .toolbar .grow { flex: 1; }
+  input[type=text], input[type=number], select {
+    background: var(--panel-2); color: var(--fg); border: 1px solid var(--line);
+    border-radius: 4px; padding: 4px 7px; font: inherit; font-family: var(--mono); font-size: 12px;
+  }
+  input[type=text]:focus, input[type=number]:focus, select:focus { outline: none; border-color: var(--blue); }
+  button.btn {
+    background: var(--panel-2); color: var(--fg); border: 1px solid var(--line);
+    border-radius: 4px; padding: 4px 10px; font: inherit; cursor: pointer;
+  }
+  button.btn:hover { border-color: var(--blue); color: #fff; }
+  button.btn.primary { background: var(--blue-dim); border-color: var(--blue); }
+  button.btn.danger:hover { border-color: var(--red); color: var(--red); }
+  button.btn:disabled { opacity: .45; cursor: default; }
+  .badge { display: inline-block; font-family: var(--mono); font-size: 11px; padding: 1px 6px; border-radius: 3px; border: 1px solid var(--line); color: var(--dim); }
+  .badge.ok { color: var(--green); border-color: #265a41; }
+  .badge.warn { color: var(--amber); border-color: #5e4a26; }
+  .badge.err { color: var(--red); border-color: #632f3a; }
+  .badge.info { color: var(--blue); border-color: var(--blue-dim); }
+  .formrow { display: flex; align-items: center; gap: 10px; padding: 4px 0; }
+  .formrow label { min-width: 260px; color: var(--fg); }
+  .formrow .hint { color: var(--dim); font-size: 11px; }
+  .formgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 28px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 12px 14px; }
+  .preset { border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; margin-bottom: 10px; background: var(--panel); }
+  .preset h3 { margin: 0 0 6px; font-size: 13px; display: flex; align-items: center; gap: 8px; }
+  #log { font-family: var(--mono); font-size: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; height: 60vh; overflow: auto; white-space: pre-wrap; word-break: break-all; }
+  #log .t { color: var(--blue); }
+  #log .d { color: var(--dim); }
+  #toast { position: fixed; right: 18px; bottom: 18px; display: flex; flex-direction: column; gap: 6px; z-index: 10; }
+  .toast { background: var(--panel-2); border: 1px solid var(--line); border-left: 3px solid var(--blue); border-radius: 4px; padding: 8px 12px; max-width: 460px; font-size: 12px; }
+  .toast.err { border-left-color: var(--red); }
+  .toast.ok { border-left-color: var(--green); }
+  pre.result { margin: 6px 0 0; font-family: var(--mono); font-size: 12px; color: var(--dim); white-space: pre-wrap; word-break: break-all; }
+  .bar { height: 4px; background: var(--panel-2); border-radius: 2px; overflow: hidden; margin-top: 3px; width: 100%; min-width: 80px; }
+  .bar > i { display: block; height: 100%; background: var(--blue); }
+  svg.chart { width: 100%; height: 140px; display: block; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>NodeStone daemon</h1>
+  <span id="daemon-state" class="badge"></span>
+  <div class="pills" id="pills"></div>
+</header>
+<nav id="tabs">
+  <button data-tab="dashboard" class="active">Dashboard</button>
+  <button data-tab="torrents">Torrents</button>
+  <button data-tab="tasks">Tasks</button>
+  <button data-tab="settings">Settings</button>
+  <button data-tab="autoseed">Auto-seed</button>
+  <button data-tab="events">Events</button>
+</nav>
+<main>
+  <section id="tab-dashboard" class="active">
+    <div class="cards" id="dash-cards"></div>
+    <h2>Transfer rates (last hour)</h2>
+    <svg class="chart" id="chart" viewBox="0 0 800 140" preserveAspectRatio="none"></svg>
+    <h2>Daemon</h2>
+    <div id="daemon-info" class="panel mono"></div>
+  </section>
+
+  <section id="tab-torrents">
+    <div class="toolbar">
+      <h2 style="margin:0">Manifest</h2>
+      <span id="manifest-rev" class="pill"></span>
+      <input type="text" id="torrent-filter" placeholder="filter name or hash…">
+      <span class="grow"></span>
+      <button class="btn" id="btn-refresh-manifest">Refresh</button>
+    </div>
+    <table><thead><tr><th>Name</th><th>Hash</th><th>Delivery</th><th class="num">Size</th><th>Actions</th></tr></thead>
+      <tbody id="torrent-rows"></tbody></table>
+
+    <h2>Seeding</h2>
+    <table><thead><tr><th>Name</th><th>State</th><th>Progress</th><th class="num">Peers</th><th class="num">Up</th><th class="num">Uploaded</th><th>Source</th><th>Actions</th></tr></thead>
+      <tbody id="seed-rows"></tbody></table>
+
+    <h2>Catalog</h2>
+    <table><thead><tr><th>Name</th><th>Hash</th><th class="num">Size</th><th>Source</th><th>Present</th><th class="num">Last seen</th></tr></thead>
+      <tbody id="catalog-rows"></tbody></table>
+  </section>
+
+  <section id="tab-tasks">
+    <div class="toolbar">
+      <h2 style="margin:0">Tasks</h2>
+      <span class="grow"></span>
+      <button class="btn" id="btn-tasks-refresh">Reload</button>
+    </div>
+    <table><thead><tr><th class="num">#</th><th>Kind</th><th>Label</th><th>Status</th><th>Progress</th><th>Actions</th></tr></thead>
+      <tbody id="task-rows"></tbody></table>
+    <div id="task-detail"></div>
+  </section>
+
+  <section id="tab-settings">
+    <div class="toolbar">
+      <h2 style="margin:0">Hot settings</h2>
+      <span class="grow"></span>
+      <button class="btn primary" id="btn-settings-save">Save</button>
+      <button class="btn" id="btn-settings-reload">Reload file</button>
+    </div>
+    <div class="panel" id="settings-form"></div>
+    <h2>Daemon (read-only, restart required to change)</h2>
+    <div class="panel mono" id="settings-daemon"></div>
+  </section>
+
+  <section id="tab-autoseed">
+    <div class="toolbar">
+      <h2 style="margin:0">Auto-seed presets</h2>
+      <span class="grow"></span>
+      <button class="btn" id="btn-preset-add">Add preset</button>
+      <button class="btn" id="btn-autoseed-eval">Evaluate now</button>
+      <button class="btn primary" id="btn-autoseed-save">Save</button>
+    </div>
+    <div id="preset-list"></div>
+  </section>
+
+  <section id="tab-events">
+    <div class="toolbar">
+      <h2 style="margin:0">Events</h2>
+      <span id="event-conn" class="badge"></span>
+      <span class="grow"></span>
+      <button class="btn" id="btn-events-pause">Pause</button>
+      <button class="btn" id="btn-events-clear">Clear</button>
+    </div>
+    <div id="log"></div>
+  </section>
+</main>
+<div id="toast"></div>
+<script>
+"use strict";
+
+const TOKEN_KEY = "nodestone.daemon.token";
+const token = (() => {
+  const fromUrl = new URLSearchParams(location.search).get("token");
+  if (fromUrl) { sessionStorage.setItem(TOKEN_KEY, fromUrl); return fromUrl; }
+  return sessionStorage.getItem(TOKEN_KEY) || "";
+})();
+
+const state = {
+  tab: "dashboard",
+  snapshot: null,
+  torrents: [],
+  manifestRev: -1,
+  seeds: [],
+  tasks: [],
+  catalog: [],
+  settings: null,
+  stats: { current: { up_rate: 0, down_rate: 0, num_peers: 0, uploaded_today: 0, remaining_daily_upload: 0 }, history: [] },
+  events: [],
+  eventsPaused: false,
+  filter: "",
+  selectedTask: null,
+};
+
+let nextId = 1;
+async function rpc(method, params = {}) {
+  const res = await fetch("/api/rpc", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Authorization": "Bearer " + token },
+    body: JSON.stringify({ id: nextId++, method, params }),
+  });
+  const body = await res.json().catch(() => null);
+  if (!body) throw new Error("HTTP " + res.status + " from daemon");
+  if (body.error) throw new Error(body.error.code + ": " + body.error.message);
+  return body.result;
+}
+
+async function getSnapshot() {
+  const res = await fetch("/api/snapshot", { headers: { "Authorization": "Bearer " + token } });
+  if (!res.ok) throw new Error("snapshot: HTTP " + res.status);
+  return res.json();
+}
+
+/* ------------------------------- helpers ------------------------------- */
+
+function el(tag, props = {}, ...kids) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v === undefined || v === null) continue;
+    if (k === "class") node.className = v;
+    else if (k === "text") node.textContent = v;
+    else if (k.startsWith("on") && typeof v === "function") node.addEventListener(k.slice(2), v);
+    else if (k === "data") for (const [dk, dv] of Object.entries(v)) node.dataset[dk] = dv;
+    else node.setAttribute(k, v);
+  }
+  for (const kid of kids) {
+    if (kid === null || kid === undefined) continue;
+    node.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+  }
+  return node;
+}
+
+function fmtBytes(n) {
+  if (n === undefined || n === null) return "?";
+  if (n < 0) return "?";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let i = 0; let v = n;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return (i === 0 ? v.toFixed(0) : v.toFixed(v >= 100 ? 0 : v >= 10 ? 1 : 2)) + " " + units[i];
+}
+function fmtRate(n) { return fmtBytes(n) + "/s"; }
+function shortHash(h) { return !h ? "" : h.length > 14 ? h.slice(0, 10) + "…" + h.slice(-4) : h; }
+function fmtTime(unix) {
+  if (!unix) return "—";
+  const d = new Date(unix * 1000);
+  return d.toLocaleTimeString([], { hour12: false });
+}
+function toast(message, kind = "") {
+  const t = el("div", { class: "toast " + kind, text: message });
+  document.getElementById("toast").append(t);
+  setTimeout(() => t.remove(), 4500);
+}
+function setText(id, text) { document.getElementById(id).textContent = text; }
+function getPath(obj, path) {
+  return path.split(".").reduce((o, k) => (o == null ? undefined : o[k]), obj);
+}
+
+/* ------------------------------- dashboard ------------------------------ */
+
+function renderPills() {
+  const s = state.snapshot;
+  if (!s) return;
+  const d = s.daemon || {};
+  const pills = document.getElementById("pills");
+  pills.replaceChildren(
+    el("span", { class: "pill", text: "pid " + d.pid }),
+    el("span", { class: "pill", text: "v" + d.version }),
+    el("span", { class: "pill", text: ":" + d.port }),
+    el("span", { class: "pill", text: d.data_dir || "" }),
+  );
+  const badge = document.getElementById("daemon-state");
+  badge.textContent = d.state || "";
+  badge.className = "badge " + (d.state === "ready" ? "ok" : "warn");
+}
+
+function renderDashboard() {
+  const cur = state.stats.current || {};
+  const cards = [
+    ["Download", fmtRate(cur.down_rate || 0)],
+    ["Upload", fmtRate(cur.up_rate || 0)],
+    ["Peers", String(cur.num_peers || 0)],
+    ["Uploaded today", fmtBytes(cur.uploaded_today || 0)],
+    ["Daily quota left", fmtBytes(cur.remaining_daily_upload || 0)],
+    ["Seeds", String(state.seeds.length)],
+    ["Active tasks", String(state.tasks.filter(t => !["done", "failed", "cancelled"].includes(t.status)).length)],
+    ["Torrents", String(state.torrents.length)],
+  ];
+  document.getElementById("dash-cards").replaceChildren(
+    ...cards.map(([k, v]) => el("div", { class: "card" }, el("div", { class: "k", text: k }), el("div", { class: "v", text: v })))
+  );
+  const d = state.snapshot ? (state.snapshot.settings || {}).daemon || {} : {};
+  document.getElementById("daemon-info").textContent = [
+    "state      " + (state.snapshot ? state.snapshot.daemon.state : "?"),
+    "protocol   " + (d.protocol ?? ""),
+    "started    " + fmtTime(d.started_unix),
+    "ephemeral  " + (d.ephemeral === true ? "yes" : d.ephemeral === false ? "no" : ""),
+    "data dir   " + (d.data_dir || ""),
+    "cache dir  " + (d.cache_dir || ""),
+    "downloads  " + (d.download_dir || ""),
+    "proxy      " + (d.proxy ?? "default"),
+    "refresh    " + (d.refresh_interval ?? "") + "s",
+  ].join("\n");
+  renderChart();
+}
+
+function renderChart() {
+  const svg = document.getElementById("chart");
+  const history = state.stats.history || [];
+  const W = 800, H = 140, pad = 6;
+  svg.replaceChildren();
+  if (history.length < 2) {
+    const t = document.createElementNS("http://www.w3.org/2000/svg", "text");
+    t.setAttribute("x", "50%"); t.setAttribute("y", "50%");
+    t.setAttribute("fill", "#8a93a3"); t.setAttribute("text-anchor", "middle");
+    t.setAttribute("font-size", "12");
+    t.textContent = "collecting samples…";
+    svg.append(t);
+    return;
+  }
+  let max = 1;
+  for (const p of history) max = Math.max(max, p.down_rate || 0, p.up_rate || 0);
+  const step = W / (history.length - 1);
+  function polyline(key) {
+    return history.map((p, i) => `${(i * step).toFixed(1)},${(H - pad - ((p[key] || 0) / max) * (H - pad * 2)).toFixed(1)}`).join(" ");
+  }
+  for (const [key, color] of [["down_rate", "#5b9cff"], ["up_rate", "#4cc38a"]]) {
+    const line = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+    line.setAttribute("points", polyline(key));
+    line.setAttribute("fill", "none"); line.setAttribute("stroke", color); line.setAttribute("stroke-width", "1.5");
+    svg.append(line);
+  }
+  const label = document.createElementNS("http://www.w3.org/2000/svg", "text");
+  label.setAttribute("x", "6"); label.setAttribute("y", "14");
+  label.setAttribute("fill", "#8a93a3"); label.setAttribute("font-size", "11"); label.setAttribute("font-family", "monospace");
+  label.textContent = "max " + fmtRate(max) + "  ·  blue=down  green=up";
+  svg.append(label);
+}
+
+/* ------------------------------- torrents ------------------------------- */
+
+function renderTorrents() {
+  setText("manifest-rev", "revision " + (state.manifestRev < 0 ? "?" : state.manifestRev));
+  const filter = state.filter.trim().toLowerCase();
+  const rows = state.torrents.filter(t =>
+    !filter || t.name.toLowerCase().includes(filter) || (t.torrenthash || "").toLowerCase().includes(filter));
+  const body = document.getElementById("torrent-rows");
+  if (!rows.length) {
+    body.replaceChildren(el("tr", {}, el("td", { colspan: "5", class: "empty", text: "no torrents (manifest not loaded yet?)" })));
+  } else {
+    body.replaceChildren(...rows.map(t => el("tr", {},
+      el("td", { class: "mono", text: t.name }),
+      el("td", { class: "mono dim", text: shortHash(t.torrenthash), title: t.torrenthash }),
+      el("td", {}, el("span", { class: "badge", text: t.delivery_kind })),
+      el("td", { class: "num", text: t.total_size > 0 ? fmtBytes(t.total_size) : "?" }),
+      el("td", {},
+        el("button", { class: "btn", text: "Download", onclick: () => submitDownload(t) }), " ",
+        el("button", { class: "btn", text: "Seed", onclick: () => addSeed(t.name) }),
+      ),
+    )));
+  }
+  renderSeedRows();
+  renderCatalogRows();
+}
+
+function renderSeedRows() {
+  const body = document.getElementById("seed-rows");
+  if (!state.seeds.length) {
+    body.replaceChildren(el("tr", {}, el("td", { colspan: "8", class: "empty", text: "nothing is being seeded" })));
+    return;
+  }
+  body.replaceChildren(...state.seeds.map(view => {
+    const s = view.status || {};
+    const st = s.state || "unknown";
+    const cls = st === "seeding" ? "ok" : st === "error" ? "err" : (st === "checking" || st === "downloading" || st === "stalled") ? "warn" : "";
+    const pct = Math.round((s.progress || 0) * 100);
+    return el("tr", {},
+      el("td", { class: "mono", text: s.name || shortHash(s.torrenthash), title: s.torrenthash }),
+      el("td", {}, el("span", { class: "badge " + cls, text: st })),
+      el("td", {}, el("div", { class: "mono", text: pct + "%" }), el("div", { class: "bar" }, el("i", { style: "width:" + Math.max(0, Math.min(100, pct)) + "%" }))),
+      el("td", { class: "num", text: s.num_peers ?? 0 }),
+      el("td", { class: "num", text: fmtRate(s.upload_rate || 0) }),
+      el("td", { class: "num", text: fmtBytes(s.total_upload || 0) }),
+      el("td", {}, el("span", { class: "badge info", text: view.source || "" })),
+      el("td", {},
+        s.torrenthash ? el("button", { class: "btn", text: "Pause", title: "pause seeding", onclick: () => seedAction("seed.pause", s.torrenthash) }) : null, " ",
+        s.torrenthash ? el("button", { class: "btn", text: "Resume", title: "resume seeding", onclick: () => seedAction("seed.resume", s.torrenthash) }) : null, " ",
+        s.torrenthash ? el("button", { class: "btn danger", text: "Remove", onclick: () => seedAction("seed.remove", s.torrenthash) }) : null,
+      ),
+    );
+  }));
+}
+
+function renderCatalogRows() {
+  const body = document.getElementById("catalog-rows");
+  if (!state.catalog.length) {
+    body.replaceChildren(el("tr", {}, el("td", { colspan: "6", class: "empty", text: "catalog is empty" })));
+    return;
+  }
+  body.replaceChildren(...state.catalog.map(c => el("tr", {},
+    el("td", { class: "mono", text: c.name }),
+    el("td", { class: "mono dim", text: shortHash(c.hash), title: c.hash }),
+    el("td", { class: "num", text: c.total_size > 0 ? fmtBytes(c.total_size) : "?" }),
+    el("td", {}, el("span", { class: "badge", text: c.source || "" })),
+    el("td", {}, el("span", { class: "badge " + (c.present ? "ok" : "err"), text: c.present ? "yes" : "no" })),
+    el("td", { class: "num", text: fmtTime(c.last_seen) }),
+  )));
+}
+
+async function submitDownload(t) {
+  try {
+    const r = await rpc("task.submit", { kind: "download", params: { name: t.name, label: t.name } });
+    toast(`download task #${r.id}${r.merged ? " (merged with running task)" : ""}`, "ok");
+    await refreshTasks();
+  } catch (e) { toast(e.message, "err"); }
+}
+
+async function addSeed(nameOrHash) {
+  try {
+    const r = await rpc("seed.add", { name_or_hash: nameOrHash });
+    toast(r.already ? `already seeding ${r.name}` : r.state === "downloading" ? `downloading then seeding ${r.name}` : `seeding ${r.name}`, "ok");
+    await refreshSeeds();
+  } catch (e) { toast(e.message, "err"); }
+}
+
+async function seedAction(method, hash) {
+  try {
+    await rpc(method, { hash });
+    await refreshSeeds();
+  } catch (e) { toast(e.message, "err"); }
+}
+
+async function refreshManifest(refresh) {
+  try {
+    const view = await rpc("manifest.list", { refresh: !!refresh });
+    state.torrents = view.torrents || [];
+    state.manifestRev = view.revision;
+    renderTorrents();
+  } catch (e) { toast(e.message, "err"); }
+}
+
+async function refreshSeeds() {
+  try {
+    const r = await rpc("seed.list", {});
+    state.seeds = r.seeds || [];
+    renderSeedRows();
+    if (state.tab === "dashboard") renderDashboard();
+  } catch (e) { toast(e.message, "err"); }
+}
+
+async function refreshCatalog() {
+  try {
+    const r = await rpc("catalog.list", {});
+    state.catalog = r.catalog || [];
+    renderCatalogRows();
+  } catch (e) { toast(e.message, "err"); }
+}
+
+/* --------------------------------- tasks -------------------------------- */
+
+const TERMINAL = ["done", "failed", "cancelled"];
+
+async function refreshTasks() {
+  try {
+    const list = await rpc("task.list", {});
+    state.tasks = Array.isArray(list) ? list : (list.tasks || []);
+    renderTasks();
+  } catch (e) { toast(e.message, "err"); }
+}
+
+function statusBadge(status) {
+  const cls = status === "done" ? "ok" : status === "failed" ? "err" : status === "cancelled" ? "" : "warn";
+  return el("span", { class: "badge " + cls, text: status });
+}
+
+function progressText(task) {
+  const p = task.progress;
+  if (!p) return "";
+  if (p.line) return p.line;
+  return `${p.phase || ""} ${p.files_done ?? 0}/${p.files_total ?? 0} ${fmtBytes(p.bytes_done || 0)}/${fmtBytes(p.bytes_total || 0)}`;
+}
+
+function renderTasks() {
+  const body = document.getElementById("task-rows");
+  if (!state.tasks.length) {
+    body.replaceChildren(el("tr", {}, el("td", { colspan: "6", class: "empty", text: "no tasks" })));
+  } else {
+    body.replaceChildren(...state.tasks.slice().reverse().map(t => el("tr", {},
+      el("td", { class: "num", text: t.id }),
+      el("td", {}, el("span", { class: "badge", text: t.kind })),
+      el("td", { class: "mono", text: t.label }),
+      el("td", {}, statusBadge(t.status)),
+      el("td", { class: "mono dim", text: progressText(t) }),
+      el("td", {},
+        el("button", { class: "btn", text: "Details", onclick: () => showTask(t.id) }), " ",
+        !TERMINAL.includes(t.status)
+          ? el("button", { class: "btn danger", text: "Cancel", onclick: () => cancelTask(t.id) })
+          : null,
+      ),
+    )));
+  }
+  renderSelectedTask();
+}
+
+function renderSelectedTask() {
+  const box = document.getElementById("task-detail");
+  const t = state.tasks.find(x => x.id === state.selectedTask);
+  if (!t) { box.replaceChildren(); return; }
+  const lines = (t.lines || []).join("\n");
+  const result = t.result ? JSON.stringify(t.result, null, 2) : "";
+  box.replaceChildren(
+    el("h2", { text: `Task #${t.id} — ${t.label}` }),
+    el("div", { class: "panel" },
+      el("div", { class: "mono dim", text: `status ${t.status}  ·  kind ${t.kind}  ·  started ${fmtTime(t.started_unix)}${t.finished_unix ? "  ·  finished " + fmtTime(t.finished_unix) : ""}` }),
+      t.error ? el("pre", { class: "result", text: "error: " + t.error }) : null,
+      lines ? el("pre", { class: "result", text: lines }) : null,
+      result ? el("pre", { class: "result", text: result }) : null,
+    ),
+  );
+}
+
+async function showTask(id) {
+  state.selectedTask = id;
+  renderSelectedTask();
+}
+
+async function cancelTask(id) {
+  try {
+    await rpc("task.cancel", { id });
+    toast(`cancelling task #${id}`, "ok");
+    await refreshTasks();
+  } catch (e) { toast(e.message, "err"); }
+}
+
+/* -------------------------------- settings ------------------------------ */
+
+const SETTINGS_FIELDS = [
+  ["logging.enabled", "Diagnostic logging (default: data/logs)", "bool"],
+  ["upload.rate_limit", "Upload rate limit (B/s, 0 = unlimited)", "number"],
+  ["upload.daily_limit", "Daily upload limit (B/day, 0 = unlimited)", "number"],
+  ["upload.policy.seed_on_metered", "Seed on metered networks", "bool"],
+  ["upload.policy.upload_while_downloading", "Upload while downloading", "bool"],
+  ["upload.policy.detect_network_cost", "Detect network cost", "bool"],
+  ["network.download_rate_limit", "Download rate limit (B/s, 0 = unlimited)", "number"],
+  ["network.max_parallel_torrents", "Max parallel torrents (0 = SDK default)", "number"],
+  ["network.max_web_seed_connections", "Max concurrent web seed connections", "number"],
+  ["network.peers_enabled", "Peers enabled", "bool"],
+  ["network.web_seeds_enabled", "Web seeds enabled", "bool"],
+  ["network.trackers_enabled", "Trackers enabled", "bool"],
+  ["network.dht", "DHT enabled", "bool"],
+  ["network.lsd", "Local service discovery", "bool"],
+  ["network.stall_timeout_seconds", "Stall timeout (seconds)", "number"],
+];
+
+function renderSettings() {
+  const view = state.settings || ((state.snapshot || {}).settings || {});
+  const hot = view.settings || {};
+  const form = document.getElementById("settings-form");
+  form.replaceChildren(...SETTINGS_FIELDS.map(([path, label, type]) => {
+    const value = getPath(hot, path);
+    if (type === "bool") {
+      const input = el("input", { type: "checkbox", id: "set-" + path, "data-path": path });
+      input.checked = !!value;
+      return el("div", { class: "formrow" }, input, el("label", { for: "set-" + path, text: label }));
+    }
+    const input = el("input", { type: "number", id: "set-" + path, "data-path": path, value: value ?? 0 });
+    return el("div", { class: "formrow" }, input, el("label", { for: "set-" + path, text: label }));
+  }));
+  document.getElementById("settings-daemon").textContent = Object.entries(view.daemon || {})
+    .map(([k, v]) => k.padEnd(16) + " " + (typeof v === "object" ? JSON.stringify(v) : String(v))).join("\n");
+}
+
+function collectSettingsPatch() {
+  const patch = { logging: {}, upload: { policy: {} }, network: {} };
+  for (const [path, , type] of SETTINGS_FIELDS) {
+    const input = document.getElementById("set-" + path);
+    if (!input) continue;
+    const value = type === "bool" ? input.checked : Number(input.value);
+    const parts = path.split(".");
+    let target = patch;
+    for (let i = 0; i < parts.length - 1; i++) { target[parts[i]] = target[parts[i]] || {}; target = target[parts[i]]; }
+    target[parts[parts.length - 1]] = value;
+  }
+  return patch;
+}
+
+async function saveSettings() {
+  try {
+    const view = await rpc("settings.patch", { patch: collectSettingsPatch() });
+    state.settings = view;
+    state.snapshot = { ...(state.snapshot || {}), settings: view };
+    renderSettings();
+    toast("settings applied", "ok");
+  } catch (e) { toast(e.message, "err"); }
+}
+
+async function loadSettings() {
+  try {
+    const view = await rpc("settings.get", {});
+    state.settings = view;
+    if (state.snapshot) state.snapshot.settings = view;
+    renderSettings();
+    renderPresets();
+  } catch (e) { toast(e.message, "err"); }
+}
+
+/* -------------------------------- auto-seed ----------------------------- */
+
+const NAMESPACES = ["minecraft", "modloader_fabric", "modloader_forge", "modloader_neoforge"];
+
+function autoseedView() {
+  const view = state.settings || ((state.snapshot || {}).settings || {});
+  return view.auto_seed || { presets: {}, active: [] };
+}
+
+function renderPresets() {
+  const auto = autoseedView();
+  const presets = auto.presets || {};
+  const active = auto.active || [];
+  const list = document.getElementById("preset-list");
+  const names = Object.keys(presets);
+  if (!names.length) {
+    list.replaceChildren(el("div", { class: "empty", text: "no presets defined" }));
+    return;
+  }
+  list.replaceChildren(...names.map(name => {
+    const p = presets[name] || {};
+    const select = el("select", { "data-role": "namespace", "data-preset": name });
+    for (const ns of NAMESPACES) {
+      const opt = el("option", { value: ns, text: ns });
+      if (ns === p.namespace) opt.selected = true;
+      select.append(opt);
+    }
+    const num = (role, value) => el("input", { type: "number", "data-role": role, "data-preset": name, value: value ?? 0 });
+    const chk = (role, value, label) => {
+      const input = el("input", { type: "checkbox", "data-role": role, "data-preset": name });
+      input.checked = !!value;
+      return el("label", { style: "display:inline-flex;align-items:center;gap:5px;margin-right:14px;min-width:0;cursor:pointer" }, input, label);
+    };
+    const activeBox = el("input", { type: "checkbox", "data-role": "active", "data-preset": name });
+    activeBox.checked = active.includes(name);
+    return el("div", { class: "preset" },
+      el("h3", {}, name, el("label", { style: "display:inline-flex;align-items:center;gap:5px;font-weight:400;color:var(--dim);cursor:pointer" }, activeBox, "active")),
+      el("div", { class: "formrow" }, el("label", { text: "namespace" }), select),
+      el("div", { class: "formrow" }, el("label", { text: "max_total_bytes (0 = no cap)" }), num("max_total_bytes", p.max_total_bytes)),
+      el("div", { class: "formrow" },
+        chk("stable_only", p.stable_only, "stable only"),
+        chk("auto_download", p.auto_download, "auto download"),
+        chk("auto_delete", p.auto_delete, "auto delete"),
+      ),
+    );
+  }));
+}
+
+function collectPresets() {
+  const presets = {};
+  const active = [];
+  for (const node of document.querySelectorAll("#preset-list [data-role]")) {
+    const name = node.dataset.preset;
+    presets[name] = presets[name] || {};
+    const role = node.dataset.role;
+    if (role === "namespace") presets[name].namespace = node.value;
+    else if (role === "max_total_bytes") presets[name].max_total_bytes = Number(node.value);
+    else if (role === "active") { if (node.checked) active.push(name); }
+    else presets[name][role] = node.checked;
+  }
+  return { presets, active };
+}
+
+async function savePresets() {
+  try {
+    const view = await rpc("settings.patch", { patch: { auto_seed: collectPresets() } });
+    state.settings = view;
+    if (state.snapshot) state.snapshot.settings = view;
+    renderPresets();
+    toast("auto-seed presets saved", "ok");
+  } catch (e) { toast(e.message, "err"); }
+}
+
+function addPresetRow() {
+  const name = (prompt("Preset name (letters, digits, -, _):") || "").trim();
+  if (!name) return;
+  if (!/^[A-Za-z0-9_-]+$/.test(name)) { toast("invalid preset name", "err"); return; }
+  const auto = autoseedView();
+  const presets = { ...(auto.presets || {}) };
+  if (presets[name]) { toast("preset already exists", "err"); return; }
+  presets[name] = { namespace: "minecraft", stable_only: true, max_total_bytes: 429496729600, auto_download: true, auto_delete: false };
+  state.settings = { ...(state.settings || {}), auto_seed: { presets, active: auto.active || [] } };
+  renderPresets();
+}
+
+async function evaluateAutoSeed() {
+  try {
+    await rpc("autoseed.evaluate", {});
+    toast("evaluated", "ok");
+    await refreshSeeds();
+  } catch (e) { toast(e.message, "err"); }
+}
+
+/* --------------------------------- events ------------------------------- */
+
+function pushEvent(topic, data) {
+  state.events.push({ t: Date.now(), topic, data });
+  if (state.events.length > 500) state.events.shift();
+  if (state.eventsPaused || state.tab !== "events") return;
+  appendLog({ t: Date.now(), topic, data });
+}
+
+function appendLog(ev) {
+  const log = document.getElementById("log");
+  const atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
+  const time = new Date(ev.t).toLocaleTimeString([], { hour12: false });
+  let text;
+  try { text = JSON.stringify(ev.data); } catch { text = String(ev.data); }
+  if (text && text.length > 400) text = text.slice(0, 400) + "…";
+  log.append(el("div", {}, el("span", { class: "t", text: time + "  " + ev.topic + "  " }), el("span", { class: "d", text: text })));
+  if (atBottom) log.scrollTop = log.scrollHeight;
+}
+
+function renderEventsLog() {
+  const log = document.getElementById("log");
+  log.replaceChildren();
+  for (const ev of state.events) appendLog(ev);
+}
+
+function connectEvents() {
+  const badge = document.getElementById("event-conn");
+  const es = new EventSource("/api/events?token=" + encodeURIComponent(token) + "&client=webui-" + Math.random().toString(36).slice(2, 10));
+  es.onopen = () => { badge.textContent = "connected"; badge.className = "badge ok"; };
+  es.onerror = () => { badge.textContent = "reconnecting…"; badge.className = "badge warn"; };
+  es.addEventListener("resync", () => { toast("event stream fell behind; reloading snapshot"); reloadSnapshot(); });
+  es.addEventListener("stats.tick", e => {
+    const point = JSON.parse(e.data);
+    state.stats.current = point;
+    state.stats.history.push(point);
+    if (state.stats.history.length > 3600) state.stats.history.shift();
+    pushEvent("stats.tick", point);
+    if (state.tab === "dashboard") renderDashboard();
+  });
+  es.addEventListener("seed.status", e => {
+    const data = JSON.parse(e.data);
+    state.seeds = data.seeds || [];
+    renderSeedRows();
+    if (state.tab === "dashboard") renderDashboard();
+    pushEvent("seed.status", { seeds: state.seeds.length });
+  });
+  es.addEventListener("task.progress", e => {
+    const data = JSON.parse(e.data);
+    const task = state.tasks.find(t => t.id === data.id);
+    if (task) {
+      task.progress = { phase: data.phase, files_done: data.files_done, files_total: data.files_total, bytes_done: data.bytes_done, bytes_total: data.bytes_total, rate: data.rate, line: data.line };
+      if (task.status === "queued") task.status = "running";
+      if (state.tab === "tasks") renderTasks();
+    }
+    pushEvent("task.progress", data);
+  });
+  es.addEventListener("task.queued", e => {
+    const data = JSON.parse(e.data);
+    pushEvent("task.queued", data);
+    refreshTasks();
+  });
+  es.addEventListener("task.finished", e => {
+    const data = JSON.parse(e.data);
+    pushEvent("task.finished", data);
+    refreshTasks();
+    if (data.status === "done") refreshManifest(false);
+  });
+  es.addEventListener("manifest.updated", e => {
+    const data = JSON.parse(e.data);
+    pushEvent("manifest.updated", data);
+    refreshManifest(false);
+  });
+  es.onmessage = e => { try { pushEvent("message", JSON.parse(e.data)); } catch { pushEvent("message", e.data); } };
+}
+
+/* ---------------------------------- boot -------------------------------- */
+
+async function reloadSnapshot() {
+  try {
+    state.snapshot = await getSnapshot();
+    const s = state.snapshot;
+    state.torrents = (s.manifest && s.manifest.torrents) || [];
+    state.manifestRev = (s.manifest && s.manifest.revision) ?? -1;
+    state.seeds = s.seeds || [];
+    state.tasks = s.tasks || [];
+    state.catalog = s.catalog || [];
+    state.settings = s.settings || null;
+    state.stats = { current: (s.stats && s.stats.current) || {}, history: (s.stats && s.stats.history) || [] };
+    renderAll();
+  } catch (e) { toast("cannot load snapshot: " + e.message, "err"); }
+}
+
+function renderAll() {
+  renderPills();
+  renderDashboard();
+  renderTorrents();
+  renderTasks();
+  renderSettings();
+  renderPresets();
+}
+
+function switchTab(tab) {
+  state.tab = tab;
+  for (const b of document.querySelectorAll("nav button")) b.classList.toggle("active", b.dataset.tab === tab);
+  for (const s of document.querySelectorAll("section")) s.classList.toggle("active", s.id === "tab-" + tab);
+  if (tab === "dashboard") renderDashboard();
+  if (tab === "torrents") renderTorrents();
+  if (tab === "tasks") { renderTasks(); refreshTasks(); }
+  if (tab === "settings") renderSettings();
+  if (tab === "autoseed") renderPresets();
+  if (tab === "events") renderEventsLog();
+}
+
+document.getElementById("tabs").addEventListener("click", e => {
+  const b = e.target.closest("button[data-tab]");
+  if (b) switchTab(b.dataset.tab);
+});
+document.getElementById("torrent-filter").addEventListener("input", e => { state.filter = e.target.value; renderTorrents(); });
+document.getElementById("btn-refresh-manifest").addEventListener("click", () => rpc("manifest.refresh", {}).then(() => toast("manifest refresh submitted", "ok")).catch(e => toast(e.message, "err")));
+document.getElementById("btn-tasks-refresh").addEventListener("click", refreshTasks);
+document.getElementById("btn-settings-save").addEventListener("click", saveSettings);
+document.getElementById("btn-settings-reload").addEventListener("click", () => rpc("reload", {}).then(() => { toast("reloaded settings.json", "ok"); loadSettings(); }).catch(e => toast(e.message, "err")));
+document.getElementById("btn-preset-add").addEventListener("click", addPresetRow);
+document.getElementById("btn-autoseed-save").addEventListener("click", savePresets);
+document.getElementById("btn-autoseed-eval").addEventListener("click", evaluateAutoSeed);
+document.getElementById("btn-events-pause").addEventListener("click", e => {
+  state.eventsPaused = !state.eventsPaused;
+  e.target.textContent = state.eventsPaused ? "Resume" : "Pause";
+});
+document.getElementById("btn-events-clear").addEventListener("click", () => { state.events = []; renderEventsLog(); });
+
+if (!token) {
+  document.body.replaceChildren(el("div", { class: "panel", style: "margin:40px auto;max-width:520px" },
+    el("h2", { text: "Token required" }),
+    el("div", { text: "Open the URL printed by `nodestone daemon status` — it carries ?token=… in the query string." })));
+} else {
+  reloadSnapshot().then(() => {
+    connectEvents();
+    refreshSeeds();
+    refreshManifest(false);
+  });
+  setInterval(() => { if (state.tab === "torrents") refreshSeeds(); }, 5000);
+}
+</script>
+</body>
+</html>

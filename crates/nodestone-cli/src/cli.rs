@@ -16,7 +16,10 @@ pub enum ProxyChoice {
 }
 
 /// Boolean command-line switch with an explicit `on`/`off` spelling.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
 pub enum Toggle {
     On,
     Off,
@@ -265,23 +268,43 @@ pub struct RemoveArgs {
 
 #[derive(Debug, Clone, Args)]
 pub struct DaemonArgs {
-    /// Version name to keep seeded (default: latest advertised by the manifest).
+    #[command(subcommand)]
+    pub command: Option<DaemonCommand>,
+    /// Version name to seed at startup (repeatable). `all` seeds every
+    /// torrent in the manifest that has torrent metadata.
     #[arg(long, value_name = "NAME")]
-    pub name: Option<String>,
-    /// Seed every torrent the manifest advertises (overrides the default
-    /// newest-only selection). Combine with `--no-download` to seed only what
-    /// is already on disk.
-    #[arg(long)]
-    pub all: bool,
-    /// Seconds between manifest refreshes while running.
+    pub seed: Vec<String>,
+    /// Evaluate this auto-seed preset at startup (repeatable).
+    #[arg(long, value_name = "PRESET")]
+    pub auto_seed: Vec<String>,
+    /// Upload rate limit for this process only, bytes/second (0 = unlimited).
+    #[arg(long, value_name = "BYTES")]
+    pub upload_rate: Option<i64>,
+    /// Seconds between manifest refreshes.
     #[arg(long, default_value_t = 300, value_name = "SECS")]
     pub refresh_interval: u64,
-    /// Do not download missing versions; only seed what is already on disk.
-    #[arg(long)]
-    pub no_download: bool,
-    /// Run one iteration then exit (for testing / cron).
-    #[arg(long)]
-    pub once: bool,
+    /// Run as an ephemeral daemon: exit after the idle grace period once no
+    /// client is connected, no task runs and nothing is seeded.
+    #[arg(long, hide = true)]
+    pub ephemeral: bool,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum DaemonCommand {
+    /// Start a resident daemon in the background and wait until it is ready.
+    Start,
+    /// Stop the running daemon.
+    Stop,
+    /// Stop and start again (picks up changed startup-only settings).
+    Restart,
+    /// Show whether a daemon is running, its pid, port and task counts.
+    Status {
+        /// Output as JSON instead of a short summary.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Re-read settings.json and apply what can change without a restart.
+    Reload,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -345,7 +368,9 @@ pub struct MatrixFilesArgs {
     pub limit: usize,
 }
 
-#[derive(Debug, Clone, Args)]
+// MatrixRunArgs travels to the daemon as JSON inside a matrix task.
+#[derive(Debug, Clone, clap::Args, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct MatrixRunArgs {
     /// Torrent hash or name to measure.
     #[arg(default_value = "minecraft-1.20-full")]
@@ -413,8 +438,32 @@ pub struct MatrixRunArgs {
 
     /// Enable diagnostics logging for this run. Without a value, write under
     /// <data-dir>/logs/. Use `--log=FILE` to choose the file.
+    #[serde(skip)]
     #[arg(long, num_args = 0..=1, require_equals = true, value_name = "FILE")]
     pub log: Option<Option<PathBuf>>,
+}
+
+impl Default for MatrixRunArgs {
+    fn default() -> Self {
+        Self {
+            torrent: "minecraft-1.20-full".to_string(),
+            rounds: 1,
+            engine: Vec::new(),
+            sources: Vec::new(),
+            level: Vec::new(),
+            max_files: None,
+            max_bytes: None,
+            timeout: 600,
+            keep: false,
+            out: None,
+            dry_run: false,
+            verbose: 0,
+            stall_timeout: None,
+            peers: None,
+            web_seeds: None,
+            log: None,
+        }
+    }
 }
 
 /// Resolve CLI options into a concrete [`nodestone_core::Config`].

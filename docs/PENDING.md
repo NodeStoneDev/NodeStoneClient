@@ -21,5 +21,12 @@
 
 ## 常驻服务
 
-`daemon` 目前是前台进程。后续可加系统服务集成（Windows Service / systemd）以及
-Status/控制接口，为 Desktop / WebUI 提供 RPC。
+daemon 已改为"一个数据目录一个常驻实例"的进程模型：`nodestone daemon start|stop|restart|status|reload`，
+本机回环 HTTP RPC + SSE 事件流，内嵌 WebUI（Dashboard / Torrents / Tasks / Settings / Auto-seed / Events）
+与 TUI、CLI 共用同一 daemon；auto-seed 预设与轮换已实现（见 [daemon.md](daemon.md)）。
+
+仍缺：
+
+- 系统服务集成（Windows Service / systemd 单元）与开机自启；目前 `daemon start` 是用户会话内的后台进程。
+- 真实网络端到端验证：做种集/暂停恢复、auto-seed 在真实清单上的入窗与轮换、缺文件时 seed 先下载后做种。
+- 多 daemon 并发写同一数据目录之外的多账号/多端口配置管理，以及 WebUI 的浏览器端自动化测试。

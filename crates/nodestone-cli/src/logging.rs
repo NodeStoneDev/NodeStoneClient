@@ -11,64 +11,17 @@ use serde_json::{json, Map, Value};
 
 use crate::cli::{data_dir, Cli, LogArgs, LogCommand};
 
-const SETTINGS_FILE: &str = "settings.json";
-
-fn settings_path() -> PathBuf {
-    data_dir().join(SETTINGS_FILE)
-}
-
-fn load_settings() -> std::result::Result<Map<String, Value>, String> {
-    let path = settings_path();
-    if !path.exists() {
-        return Ok(Map::new());
-    }
-    let text = std::fs::read_to_string(&path)
-        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-    let value: Value = serde_json::from_str(&text)
-        .map_err(|error| format!("cannot parse {}: {error}", path.display()))?;
-    value
-        .as_object()
-        .cloned()
-        .ok_or_else(|| format!("{} must contain a JSON object", path.display()))
-}
-
-/// Reads the persistent logging switch. Missing settings mean off; a broken
-/// settings file is reported once and treated as off so downloads still run.
+/// Reads the persistent logging switch for the diagnostics header. A broken
+/// settings file is reported once and treated as off so tasks still run.
 fn persistent_logging_enabled() -> bool {
-    match load_settings() {
-        Ok(object) => object
-            .get("logging")
-            .and_then(|logging| logging.get("enabled"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
+    let path = crate::settings::settings_path();
+    match crate::settings::load_doc(&path) {
+        Ok(doc) => doc.logging.enabled,
         Err(error) => {
             eprintln!("warning: ignoring logging setting: {error}");
             false
         }
     }
-}
-
-/// Writes the persistent logging switch while preserving unrelated settings.
-fn set_persistent_logging(enabled: bool) -> std::result::Result<PathBuf, String> {
-    let path = settings_path();
-    let mut object = load_settings()?;
-    let logging = object
-        .entry("logging".to_string())
-        .or_insert_with(|| Value::Object(Map::new()));
-    let logging_object = logging
-        .as_object_mut()
-        .ok_or_else(|| format!("{}: `logging` must be an object", path.display()))?;
-    logging_object.insert("enabled".to_string(), Value::Bool(enabled));
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
-    }
-    let mut text = serde_json::to_string_pretty(&Value::Object(object))
-        .map_err(|error| format!("cannot serialize settings: {error}"))?;
-    text.push('\n');
-    std::fs::write(&path, text)
-        .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
-    Ok(path)
 }
 
 /// Starts the diagnostics recorder for a download or matrix run. An explicit
@@ -80,9 +33,16 @@ pub struct LogSession {
 }
 
 impl LogSession {
-    pub fn start(flag: &Option<Option<PathBuf>>, command: &str, meta: Value) -> Result<Self> {
+    /// `persistent` is the daemon's `logging.enabled` setting: it turns on a
+    /// diagnostics log for tasks that did not pass `--log` themselves.
+    pub fn start(
+        flag: &Option<Option<PathBuf>>,
+        persistent: bool,
+        command: &str,
+        meta: Value,
+    ) -> Result<Self> {
         let explicit = flag.is_some();
-        let enabled = explicit || persistent_logging_enabled();
+        let enabled = explicit || persistent;
         if !enabled {
             return Ok(Self {
                 recorder: None,
@@ -164,7 +124,12 @@ impl Drop for LogSession {
     }
 }
 
-fn header_meta(command: &str, mut fields: Map<String, Value>) -> Value {
+/// Builds the diagnostics header for a command (`download`, `matrix`, ...).
+pub fn meta(command: &str, fields: &mut Map<String, Value>) -> Value {
+    header_meta(command, fields)
+}
+
+fn header_meta(command: &str, fields: &mut Map<String, Value>) -> Value {
     fields.insert("command".to_string(), Value::from(command));
     fields.insert(
         "client_version".to_string(),
@@ -185,7 +150,7 @@ fn header_meta(command: &str, mut fields: Map<String, Value>) -> Value {
     fields.insert("os".to_string(), Value::from(std::env::consts::OS));
     fields.insert("arch".to_string(), Value::from(std::env::consts::ARCH));
     fields.insert("settings".to_string(), settings_snapshot());
-    Value::Object(fields)
+    Value::Object(std::mem::take(fields))
 }
 
 fn settings_snapshot() -> Value {
@@ -195,72 +160,10 @@ fn settings_snapshot() -> Value {
     })
 }
 
-pub fn download_meta(cli: &Cli, args: &crate::cli::DownloadArgs) -> Value {
-    header_meta(
-        "download",
-        Map::from_iter([
-            (
-                "name".to_string(),
-                args.name.clone().map(Value::from).unwrap_or(Value::Null),
-            ),
-            (
-                "hash".to_string(),
-                args.hash.clone().map(Value::from).unwrap_or(Value::Null),
-            ),
-            ("meta_only".to_string(), Value::from(args.meta_only)),
-            (
-                "peers_enabled".to_string(),
-                Value::from(args.peers.map(|toggle| toggle.enabled()).unwrap_or(true)),
-            ),
-            (
-                "web_seeds_enabled".to_string(),
-                Value::from(
-                    args.web_seeds
-                        .map(|toggle| toggle.enabled())
-                        .unwrap_or(true),
-                ),
-            ),
-            (
-                "web_seed_connections".to_string(),
-                args.web_seed_connections
-                    .map(Value::from)
-                    .unwrap_or(Value::Null),
-            ),
-            (
-                "cache_dir".to_string(),
-                cli.cache_dir
-                    .as_ref()
-                    .map(|path| Value::from(path.to_string_lossy().into_owned()))
-                    .unwrap_or(Value::Null),
-            ),
-            (
-                "download_dir".to_string(),
-                cli.download_dir
-                    .as_ref()
-                    .map(|path| Value::from(path.to_string_lossy().into_owned()))
-                    .unwrap_or(Value::Null),
-            ),
-            (
-                "proxy".to_string(),
-                Value::from(
-                    cli.proxy
-                        .as_ref()
-                        .map(|proxy| match proxy {
-                            crate::cli::ProxyChoice::Auto => "auto".to_string(),
-                            crate::cli::ProxyChoice::Disabled => "disabled".to_string(),
-                            crate::cli::ProxyChoice::Explicit(_) => "explicit".to_string(),
-                        })
-                        .unwrap_or_else(|| "default".to_string()),
-                ),
-            ),
-        ]),
-    )
-}
-
 pub fn matrix_meta(cli: &Cli, args: &crate::cli::MatrixRunArgs) -> Value {
     header_meta(
         "matrix",
-        Map::from_iter([
+        &mut Map::from_iter([
             ("torrent".to_string(), Value::from(args.torrent.clone())),
             ("rounds".to_string(), Value::from(args.rounds)),
             ("engines".to_string(), Value::from(args.engine.clone())),
@@ -295,15 +198,15 @@ pub fn matrix_meta(cli: &Cli, args: &crate::cli::MatrixRunArgs) -> Value {
     )
 }
 
-fn cmd_log(args: &LogArgs) -> Result<i32> {
+fn cmd_log(cli: &Cli, args: &LogArgs) -> Result<i32> {
     match &args.command {
         LogCommand::On => {
-            let path = set_persistent_logging(true).map_err(Error::local)?;
+            let path = crate::settings::set_logging_pref(cli, true)?;
             println!("logging enabled (settings: {})", path.display());
             Ok(0)
         }
         LogCommand::Off => {
-            let path = set_persistent_logging(false).map_err(Error::local)?;
+            let path = crate::settings::set_logging_pref(cli, false)?;
             println!("logging disabled (settings: {})", path.display());
             Ok(0)
         }
@@ -325,8 +228,8 @@ fn cmd_log(args: &LogArgs) -> Result<i32> {
 }
 
 /// Entry point used by the top-level dispatcher for `nodestone log ...`.
-pub fn run_log(args: &LogArgs) -> Result<i32> {
-    cmd_log(args)
+pub fn run_log(cli: &Cli, args: &LogArgs) -> Result<i32> {
+    cmd_log(cli, args)
 }
 
 #[cfg(test)]
@@ -347,7 +250,7 @@ mod tests {
             "client_version": "test",
             "proxy": "disabled",
         });
-        let mut session = LogSession::start(&Some(Some(path.clone())), "download", meta)
+        let mut session = LogSession::start(&Some(Some(path.clone())), false, "download", meta)
             .expect("start explicit logging");
         assert!(session.is_logging());
         session.event("test", "hello", json!({"number": 1}));

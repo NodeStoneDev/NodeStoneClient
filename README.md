@@ -2,7 +2,7 @@
 
 NodeStone 生态的 Minecraft Java 版下载 / 做种客户端。0.5 起直接依赖 [NodeStoneSDK](https://github.com/NodeStoneDev/NodeStoneSDK) 的 Rust 核心 `nodestone-core`（底层只保留一层很薄的 C++ 引擎 shim 对接魔改 libtorrent 2.1.3，按 NCP v0.12 用清单里的 `web_seed_mirrors` 做多源聚合 WebSeed），CLI、daemon 与吞吐矩阵都是原生 Rust。
 
-功能定位：**下载 Minecraft → 持续做种 → 作为 seeder 参与 BitTorrent v2 / DHT / PEX → 自动跟随清单更新并做种最新版本**。先交付 CLI，`daemon` 常驻进程为后续 Desktop / WebUI 复用同一核心。
+功能定位：**下载 Minecraft → 持续做种 → 作为 seeder 参与 BitTorrent v2 / DHT / PEX → 自动跟随清单更新并做种最新版本**。一个数据目录对应一个常驻 daemon（唯一打开 SDK 客户端的进程）；CLI、TUI 与内嵌 WebUI 都是它的前端，通过本机回环 HTTP 与事件流协作。协议与进程模型见 [docs/daemon.md](docs/daemon.md)。
 
 **状态：`0.5.4` 正式发布。** 0.5 为破坏性架构重写，迁移与设计记录见 [docs/0.5.0-rust-core.md](docs/0.5.0-rust-core.md) 和 SDK 的 `docs/rewrite-0.5.md`。
 
@@ -10,9 +10,10 @@ NodeStone 生态的 Minecraft Java 版下载 / 做种客户端。0.5 起直接�
 
 * **多源聚合下载**：经由 NodeStoneSDK 的魔改 libtorrent，同一文件同时从 Mojang 官方源与 BMCLAPI 等镜像 WebSeed 并发拉取。
 * **BitTorrent v2 做种**：把已下载的版本目录直接作为 v2 种子做种，向 DHT / PEX / tracker 宣告，成为生态里的 seeder；fastresume 带文件指纹校验。
-* **清单自动更新**：`daemon` 周期性刷新配置的 provider 清单（Minisign 验签），发现新版本自动下载并加入做种集。默认只有 Compass 官方 `minecraft` 命名空间；可配置 `modloader_fabric` / `modloader_forge` / `modloader_neoforge` 基础命名空间，见 [docs/providers.md](docs/providers.md)。
-* **崩溃/重启可恢复**：SDK 不跨会话保留种子，客户端自己把做种集持久化到 `state.json`，daemon 启动时重新挂载；清单缓存与每日上传预算落在 SQLite 缓存。
-* **轻量、可移植的核心**：本仓直接依赖 SDK 的 `nodestone-core`，不经过 C ABI；CLI 只是命令行前端与 daemon，后续可被 Desktop / WebUI 直接依赖。
+* **单一 daemon，多前端**：`download` / `seed` / `matrix` / `tui` 等命令没有 daemon 时会自动拉起一个跟随当前进程生命周期的临时 daemon，结束后空闲退出；`nodestone daemon` 是常驻实例。事件（任务进度、做种状态、统计）经 SSE 推送，内嵌 WebUI 提供 Dashboard / Torrents / Tasks / Settings / Auto-seed / Events。
+* **清单自动更新与 auto-seed**：daemon 周期性刷新配置的 provider 清单（Minisign 验签），并按预设（命名空间、正式版版本号、总量上限）自动下载并做种最新版本。默认只有 Compass 官方 `minecraft` 命名空间；可配置 `modloader_fabric` / `modloader_forge` / `modloader_neoforge` 基础命名空间，见 [docs/providers.md](docs/providers.md) 与 [docs/daemon.md](docs/daemon.md)。
+* **做种集只存在于运行期**：daemon 启动时不会自动恢复上一次会话的做种集；只有被明确要求的种子（启动参数 `--seed`/`--auto-seed`、`seed` 命令、WebUI 或 auto-seed 规则）才开始做种。`state.json` 不再是做种集的来源。
+* **轻量、可移植的核心**：本仓直接依赖 SDK 的 `nodestone-core`，不经过 C ABI；CLI 只是命令行前端，daemon 与 WebUI 都在 `nodestone-cli` 一个二进制里。
 * **吞吐矩阵**：内置 `nodestone matrix` 基准（自 Tongstone 移植），对比 plain HTTP 与 NodeStoneSDK 多源引擎在不同并发度 / 源过滤下的吞吐，见 [docs/matrix.md](docs/matrix.md)。
 
 ## 工作区结构
@@ -20,7 +21,7 @@ NodeStone 生态的 Minecraft Java 版下载 / 做种客户端。0.5 起直接�
 ```
 crates/
 ├── nodestone-matrix # 吞吐矩阵基准：plain / ns 引擎、抽样、报告（`nodestone matrix`）
-└── nodestone-cli    # clap 命令行前端、daemon 与状态持久化
+└── nodestone-cli    # clap 命令行前端、daemon（任务/做种/catalog/设置）、TUI 与内嵌 WebUI
 ```
 
 `Cargo.toml` 的 `nodestone-core` 固定到 SDK 提交 `837de43`，并与 `.github/native-tag` 同步。SDK 的 core 与引擎构建参数在 [NodeStoneSDK](https://github.com/NodeStoneDev/NodeStoneSDK) 仓库的 `docs/` 中维护。
@@ -80,17 +81,22 @@ nodestone log on                                     # 持久开启日志（默�
 nodestone log off
 nodestone log inspect <FILE> [--json]                # 离线查看、汇总诊断日志
 
-nodestone seed minecraft-1.0-full          # 做种并确认（卡住则默认 120s 超时退出）
-nodestone seed minecraft-1.0-full --watch  # 常驻做种
+nodestone seed minecraft-1.0-full          # 加入常驻 daemon 的做种集并确认（卡住则默认 120s 超时退出）
+nodestone seed minecraft-1.0-full --watch  # 确认后继续打印做种状态
 
-nodestone status                        # 查看已登记种子的状态
+nodestone status                        # 查看运行中 daemon 的做种集与实时状态（--json 机器可读）
 nodestone remove minecraft-1.0-full     # 从做种集中移除（unenroll）
 
-nodestone daemon                        # 常驻：自动更新清单 + 下载 + 做种最新版本
-nodestone daemon --once                 # 只跑一轮（测试 / cron）
-nodestone daemon --all                  # 做种清单里所有 torrent（全量 seeder）
-nodestone daemon --all --no-download    # 只做种本地已有的文件
-nodestone daemon --name minecraft-1.0-full --refresh-interval 300 --no-download
+nodestone daemon                        # 前台常驻（调试入口，不被空闲退出）
+nodestone daemon start                  # 后台常驻并等到就绪（打印 pid / port / WebUI 地址）
+nodestone daemon status [--json]        # 是否运行、pid、端口、做种数、活动任务
+nodestone daemon reload                 # 重读 settings.json 并热应用
+nodestone daemon restart                # 重启（应用需重启的项：目录、代理、provider 等）
+nodestone daemon stop
+
+# 常驻 daemon 的启动参数（本次进程的规格，不写回 settings.json）
+nodestone daemon start --seed minecraft-1.0-full --auto-seed default --refresh-interval 300
+nodestone daemon start --seed all       # 做种清单里所有 torrent（全量 seeder）
 
 # 交互式终端界面（nvim 风格：TREE / DETAIL 双栏、模式状态行、补全菜单）
 nodestone tui                                  # 别名：nodestone ui
@@ -114,7 +120,7 @@ nodestone matrix run minecraft-1.0-full --engine ns --peers off --web-seeds on -
 
 provider 配置：默认只使用 Compass 官方 `minecraft` provider；`--provider-config` 可换成多命名空间列表（`minecraft`、`modloader_fabric`、`modloader_forge`、`modloader_neoforge`），文件格式、默认值、校验规则与示例见 [docs/providers.md](docs/providers.md)。不传该选项时若数据目录下存在 `providers.json` 会自动读取。
 
-数据目录默认：Windows 为 `%LOCALAPPDATA%\NodeStone`，Unix 为 `$XDG_DATA_HOME/nodestone` 或 `~/.local/share/nodestone`；可用 `NODESTONE_DATA_DIR` 覆盖。内含 `cache/`、`downloads/`、`state.json`、`settings.json` 和 `logs/`。`matrix` 另接受 `--work-dir`（环境变量 `NODESTONE_MATRIX_WORK`，默认 `nodestone-matrix-work`）和 `--json`；`--stall-timeout` 为 0 使用 SDK 默认 30 秒，负值禁用，正值表示秒数。完整选项与超时语义见 [docs/matrix.md](docs/matrix.md)。
+数据目录默认：Windows 为 `%LOCALAPPDATA%\NodeStone`，Unix 为 `$XDG_DATA_HOME/nodestone` 或 `~/.local/share/nodestone`；可用 `NODESTONE_DATA_DIR` 覆盖。内含 `cache/`、`downloads/`、`settings.json`、`catalog.json`、`logs/` 和 `run/`（`daemon.json` 记录运行中 daemon 的 pid、端口与 token；`daemon.lock` 保证单实例）。`state.json` 仅作为 `session_state_path` 的命名来源保留，不再存储做种集。`matrix` 另接受 `--work-dir`（环境变量 `NODESTONE_MATRIX_WORK`，默认 `nodestone-matrix-work`）和 `--json`；`--stall-timeout` 为 0 使用 SDK 默认 30 秒，负值禁用，正值表示秒数。完整选项与超时语义见 [docs/matrix.md](docs/matrix.md)。
 
 ### 下载控制与诊断日志
 
@@ -128,12 +134,17 @@ provider 配置：默认只使用 Compass 官方 `minecraft` provider；`--provi
 
 ## 做种与 daemon 的工作方式
 
-1. `seed`/`daemon` 先 `get_torrent` 把版本的文件树展开；做种内容是 `download_dir` 下的版本目录。
-2. `seed_torrent(torrent_file, content_path=download_dir, ...)` 挂载种子；引擎先做真实哈希校验（或带指纹的 fastresume）后进入 seeding。
-3. daemon 把做种集写入 `state.json`；每次启动读回并对每个 enabled 种子重新 `seed_torrent`（SDK 不跨会话保留），再循环 `service_seed`。
-4. 每轮 `refresh_manifest`，若清单 revision 变化就重新挑选目标（默认最新的 `*-full`）下载并加入做种。加 `--all` 则做种清单中所有 torrent；只有 raw-file/integrated 交付、缺少 torrent 元数据的条目会被跳过。
+1. 每个数据目录只有一个 daemon 打开 SDK 的 `Client`（唯一的 libtorrent session）。`download`/`seed`/`matrix`/`tui` 发现没有 daemon 时会自动拉起一个临时实例，命令结束后若没有客户端连接、没有运行中任务、没有做种，宽限期（10 秒）后退出；`nodestone daemon` / `daemon start` 是常驻实例，不参与空闲退出。
+2. `seed` 通过 `seed.add` 把目标加入运行期的做种集：本地文件已就绪（`plan_seed` 完整）就立即 `seed_torrent(torrent_file, content_path=download_dir)` 并等待哈希校验完成；缺文件则先提交 `download` 任务，完成后自动做种。种子之间共用 `download_dir`，按各自内部相对路径落盘。
+3. 做种集不持久化：daemon 重启后不会自动恢复上次的做种。要恢复用 `daemon start --seed <名称>`（或 `--seed all`）、`seed` 命令，或 `settings.json` 里的 auto-seed 预设。被 `remove` 的种子在当前进程内不再被 auto-seed 加回。
+4. 常驻 daemon 周期性刷新清单（`--refresh-interval`，默认 300 秒）并按 `auto_seed` 预设评估：在预设命名空间中取正式版（`stable_only`）按版本号从新到旧累加实际体积（`max_total_bytes` 上限）入窗，新入窗且本地缺文件的按 `auto_download` 自动下载后做种；被挤出窗口的 auto-seed 种子停止做种，`auto_delete` 为真时才删除由 auto-seed 自己下载的文件。预设的字段、选择规则与轮换细节见 [docs/daemon.md](docs/daemon.md)。
+5. 热设置（上传/下载限速、并发、peer/web-seed/tracker 开关、DHT/LSD、日志开关、auto-seed 预设）可由 `settings.json` + `daemon reload`、CLI 或 WebUI 修改并即时生效；目录、代理、provider、tracker、监听端口需要 `daemon restart`。
 
-## 已知限制（0.5.4）
+### 内嵌 WebUI
+
+`daemon start` / `daemon status` 会打印形如 `http://127.0.0.1:<port>/?token=<token>` 的地址（token 也在 `<data-dir>/run/daemon.json` 里）。WebUI 由二进制内嵌，只绑回环，无账号体系；页面：Dashboard（速率、流量、额度、活动任务、近一小时统计图）、Torrents（清单、做种集、catalog，可下载/做种/暂停/恢复/移除）、Tasks（任务列表、进度、取消、结果）、Settings（热生效项编辑 + 只读的 daemon 段）、Auto-seed（预设编辑、激活、立即评估）、Events（SSE 事件流）。API 细节（`POST /api/rpc`、`GET /api/snapshot`、`GET /api/events`）见 [docs/daemon.md](docs/daemon.md)。
+
+## 已知限制（0.6.0 开发中）
 
 * 磁力链接投递暂不支持；仅有磁力链接的种子返回明确错误。
 * HTTP 层会对瞬时传输错误与 429/502/503/504 自动重试 2 次（指数退避，尊重 `Retry-After`，等待封顶 10 秒）；过期直链的 401/403/404/410 会触发一次清单刷新后重试。清单、签名与证书错误不重试。
@@ -142,8 +153,9 @@ provider 配置：默认只使用 Compass 官方 `minecraft` provider；`--provi
 * Linux 包要求 glibc ≥ 2.35；Windows 使用 MinGW UCRT64 工具链，产物不依赖 MSVCRT 运行库。
 * 诊断日志只记录客户端可见的事件与采样：直链 HTTP 的 hop、重定向、响应和重试会被记录，但不记录 DNS/TCP/TLS 握手细节；libtorrent 内部事件通过其 alert 队列采集，`piece_finished` 等事件取决于 libtorrent 自身的告警设置。
 
-## 验证范围（2026-12-30，0.5.4）
+## 验证范围（2027-01-02，0.6.0 开发版）
 
+* 0.6.0 daemon 架构（未发布，工作区改动）：daemon 成为唯一打开 SDK 客户端的进程，CLI/TUI/矩阵全部改走本机 HTTP + SSE；新增任务引擎、做种集、settings 热生效、catalog、auto-seed 预设与轮换、内嵌 WebUI（占位页已替换为完整静态页）。本机通过：`cargo fmt --all -- --check`、`cargo clippy --offline -p nodestone-cli --tests -- -D warnings`（无警告）、`cargo test --workspace --offline`（CLI 48 单测 + 2 集成 download_logging、diagnostics 14、matrix 20 单测 + 集成 14 + 日志 1 + 超时 2，共 101 项全绿）。手工冒烟：临时数据目录 `daemon start` → `daemon status` → WebUI `GET /?token=…` 返回页面、错误 token 401 → `daemon stop`。三平台 CI 未在本机重跑；真实网络下载/做种/auto-seed 轮换的端到端验证尚未进行，预设在真实清单上的行为只经过离线单测。
 * 0.5.4 新增下载速度曲线：TUI 下载时在主区域底部显示 `SPEED` 面板（当前/峰值/平均速率），日志 footer 记录 `speed_curves` 供 `log inspect` 查看（JSON 与柱状图），非 `--quiet` 下载结束在 stderr 输出一行曲线；短下载也会在结束时记录最终 totals 快照，保证日志曲线不缺失。本机 `cargo test --workspace --locked` 全量通过（CLI 38 单测 + 2 集成、diagnostics 14、matrix 18 单测 + 14 集成 + 日志 1 + 超时 2），fmt 与 clippy `-D warnings` 通过。
 * SDK 0.5.2 已发布 `native-v0.5.2`；新增下载限速与 peer/web-seed 开关（默认 WebSeed 连接数 64）、完整诊断事件与快照接口。Client 0.5.2 使用同一 tag。
 * 本机测试（2026-12-26）覆盖诊断日志 crate、CLI 端到端（直链下载、持久开关、显式日志与关闭行为）、matrix plain 引擎日志、SDK 引擎事件/限速测试与 C ABI 测试：Client 全量 71 项测试通过（CLI 29、下载日志端到端 2、diagnostics 6、matrix 单测 18、matrix 集成 14、timeout 2）；SDK engine 18 项、core 与 C ABI 全部套件通过。CI 使用 Linux/Windows/macOS 构建后复验。

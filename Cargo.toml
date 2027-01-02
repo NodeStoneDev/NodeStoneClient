@@ -30,6 +30,12 @@ clap_complete = { version = "4", features = ["unstable-dynamic"] }
 ratatui = "0.30"
 unicode-width = "0.2"
 ureq = { version = "2", features = ["json", "tls"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "net", "macros", "io-util", "signal"] }
+http = "1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+getrandom = "0.3"
+fs2 = "0.4"
 
 [profile.release]
 lto = "thin"

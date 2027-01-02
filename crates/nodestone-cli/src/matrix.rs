@@ -9,44 +9,52 @@
 //! the whole grid; `nodestone matrix list` shows what is in the manifest
 //! without measuring anything.
 
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
 
-use nodestone_matrix::corpus::{Corpus, CorpusFile};
-use nodestone_matrix::diag::Diag;
-use nodestone_matrix::matrix::{Engine, Matrix, RunOutcome, Settings};
+use nodestone_matrix::corpus::Corpus;
+use nodestone_matrix::matrix::{Engine, RunOutcome, Settings};
 use nodestone_matrix::nodestone::{self, NsSetup};
-use nodestone_matrix::report::Report;
-use nodestone_matrix::source::SourceFilter;
 use nodestone_matrix::{plain, Error, Result};
-use serde_json::json;
+use serde_json::{json, Value};
 
-use crate::cli::{
-    Cli, MatrixArgs, MatrixCommand, MatrixFilesArgs, MatrixListArgs, MatrixRunArgs, Toggle,
-};
-use crate::logging::{self, LogSession};
+use crate::cli::{Cli, MatrixArgs, MatrixCommand, MatrixFilesArgs, MatrixListArgs, MatrixRunArgs};
 
 /// Runs one `nodestone matrix` invocation. Returns the process exit code.
 pub fn run(cli: &Cli, args: &MatrixArgs) -> i32 {
     match dispatch(cli, args) {
-        Ok(()) => 0,
-        Err(error) => {
-            eprintln!("error: {error}");
-            category(&error) as i32
+        Ok(code) => code,
+        Err(Failure { code, message }) => {
+            eprintln!("error: {message}");
+            code
         }
     }
 }
 
-fn category(error: &Error) -> u8 {
-    match error {
-        Error::Usage(_) => 2,
-        _ => 1,
+/// A CLI-facing failure: the message plus the process exit code (2 = usage).
+pub struct Failure {
+    pub code: i32,
+    pub message: String,
+}
+
+impl Failure {
+    fn usage(message: impl Into<String>) -> Self {
+        Self {
+            code: 2,
+            message: message.into(),
+        }
+    }
+    fn other(message: impl Into<String>) -> Self {
+        Self {
+            code: 1,
+            message: message.into(),
+        }
     }
 }
 
-fn dispatch(cli: &Cli, args: &MatrixArgs) -> Result<()> {
+fn dispatch(cli: &Cli, args: &MatrixArgs) -> std::result::Result<i32, Failure> {
     match &args.command {
         MatrixCommand::Info => cmd_info(args),
         MatrixCommand::List(list_args) => cmd_list(cli, args, list_args),
@@ -55,32 +63,44 @@ fn dispatch(cli: &Cli, args: &MatrixArgs) -> Result<()> {
     }
 }
 
-fn cmd_info(args: &MatrixArgs) -> Result<()> {
+fn cmd_info(args: &MatrixArgs) -> std::result::Result<i32, Failure> {
     let sdk_dir = std::env::var_os("NODESTONE_SDK_DIR").map(PathBuf::from);
     let rows = nodestone::describe_sdk(sdk_dir.as_deref());
     if args.json {
         let map: std::collections::BTreeMap<_, _> = rows.into_iter().collect();
         println!("{}", serde_json::to_string_pretty(&map).unwrap_or_default());
-        return Ok(());
+        return Ok(0);
     }
     for (key, value) in rows {
         println!("{key:<14} {value}");
     }
     println!("{:<14} {}", "work dir", args.work_dir.display());
-    Ok(())
+    Ok(0)
 }
 
-fn cmd_list(cli: &Cli, args: &MatrixArgs, list_args: &MatrixListArgs) -> Result<()> {
-    let client = open_client(cli, args)?;
-    let revision = client.refresh_manifest().map_err(sdk_error)?;
-    let listings = client.list_torrents().map_err(sdk_error)?;
+fn cmd_list(
+    cli: &Cli,
+    args: &MatrixArgs,
+    list_args: &MatrixListArgs,
+) -> std::result::Result<i32, Failure> {
+    let daemon = crate::dclient::ensure(cli).map_err(|e| Failure::other(e.to_string()))?;
+    let view = daemon
+        .rpc("manifest.list", json!({"refresh": true}))
+        .map_err(|e| Failure::other(e.to_string()))?;
+    let listings: Vec<nodestone_core::TorrentListing> = serde_json::from_value(
+        view.get("torrents")
+            .cloned()
+            .unwrap_or(Value::Array(Vec::new())),
+    )
+    .map_err(|e| Failure::other(format!("manifest listings: {e}")))?;
+    let revision = view.get("revision").and_then(Value::as_i64).unwrap_or(-1);
 
     if args.json {
         println!(
             "{}",
             serde_json::to_string_pretty(&listings).unwrap_or_default()
         );
-        return Ok(());
+        return Ok(0);
     }
 
     println!("manifest revision {revision}, {} torrents", listings.len());
@@ -101,292 +121,124 @@ fn cmd_list(cli: &Cli, args: &MatrixArgs, list_args: &MatrixListArgs) -> Result<
             println!("{:<24} {}", listing.name, short(&listing.torrenthash));
         }
     }
-    Ok(())
+    Ok(0)
 }
 
-fn cmd_files(cli: &Cli, args: &MatrixArgs, files_args: &MatrixFilesArgs) -> Result<()> {
-    let client = open_client(cli, args)?;
-    client.refresh_manifest().map_err(sdk_error)?;
-    let listings = client.list_torrents().map_err(sdk_error)?;
-    let hash = resolve_hash(&listings, &files_args.torrent)?;
-
-    let delivery = client.get_torrent(&hash).map_err(sdk_error)?;
-    let corpus = Corpus::from_resolved(
-        delivery.meta.name.clone(),
-        delivery.meta.torrenthash.clone(),
-        Path::new(&delivery.meta.torrent_file),
-        delivery
-            .meta
-            .real_files()
-            .map(|f| CorpusFile {
-                rel_path: f.rel_path.clone(),
-                size: f.size,
-                nsfid: f.nsfid.clone(),
-                orig_url: f.orig_url.clone(),
-            })
-            .collect(),
-    )?
-    .with_mirror_sources(client.web_seed_mirror_sources());
-
+fn cmd_files(
+    cli: &Cli,
+    args: &MatrixArgs,
+    files_args: &MatrixFilesArgs,
+) -> std::result::Result<i32, Failure> {
+    let daemon = crate::dclient::ensure(cli).map_err(|e| Failure::other(e.to_string()))?;
+    let view = daemon
+        .rpc(
+            "matrix.corpus",
+            json!({"torrent": files_args.torrent, "limit": files_args.limit}),
+        )
+        .map_err(|error| {
+            let code = failure_code(&error);
+            if code == 2 {
+                Failure::usage(error.message)
+            } else {
+                Failure::other(error.message)
+            }
+        })?;
     if args.json {
         println!(
             "{}",
-            serde_json::to_string_pretty(&corpus.files).unwrap_or_default()
+            serde_json::to_string_pretty(&view.get("files").cloned().unwrap_or(Value::Null))
+                .unwrap_or_default()
         );
-        return Ok(());
+        return Ok(0);
     }
-
-    println!("{} — {}", corpus.label, corpus.summary());
-    println!("schemes: {}", corpus.sources.effective_schemes().join(", "));
-    for source in &corpus.sources.mirror_sources {
-        let hosts: Vec<&str> = source
-            .mirrors
-            .host_entries()
-            .map(|(host, _)| host)
-            .collect();
-        println!(
-            "mirror source  {} rev {}: {}",
-            source.vars.namespace(),
-            source.vars.revision(),
-            if hosts.is_empty() {
-                "(no usable mount)".to_string()
-            } else {
-                hosts.join(", ")
-            }
-        );
+    for line in view
+        .get("lines")
+        .and_then(Value::as_array)
+        .map(|lines| lines.iter().filter_map(Value::as_str).collect::<Vec<_>>())
+        .unwrap_or_default()
+    {
+        println!("{line}");
     }
-    if corpus.sources.mirror_sources.is_empty() {
-        println!("mirror source  (none in the verified manifests)");
-    }
-    println!();
-    for filter in SourceFilter::ALL {
-        println!(
-            "{:<7} reachable {}, uncovered {}",
-            filter.label(),
-            corpus.len() - corpus.uncovered(filter),
-            corpus.uncovered(filter)
-        );
-    }
-    println!();
-    for file in corpus.files.iter().take(files_args.limit) {
-        println!("{:>10}  {}", file.size, truncate(&file.rel_path, 60));
-        let origins = corpus.sources.origin_urls(&file.rel_path);
-        let mirrors = corpus.sources.mirror_urls(&file.rel_path);
-        if origins.is_empty() && mirrors.is_empty() {
-            println!("            (no source URL)");
-        }
-        for origin in origins {
-            println!("            origin  {origin}");
-        }
-        for mirror in mirrors {
-            println!("            mirror  {mirror}");
-        }
-    }
-    if corpus.files.len() > files_args.limit {
-        println!("... {} more", corpus.files.len() - files_args.limit);
-    }
-    Ok(())
+    Ok(0)
 }
 
-fn cmd_run(cli: &Cli, args: &MatrixArgs, run_args: &MatrixRunArgs) -> Result<()> {
-    let mut session =
-        LogSession::start(&run_args.log, "matrix", logging::matrix_meta(cli, run_args))
-            .map_err(sdk_error)?;
-    let result = cmd_run_inner(cli, args, run_args, &session);
-    match &result {
-        Ok(()) => session.finish(0, None),
-        Err(error) => session.finish(category(error) as i32, Some(&error.to_string())),
+/// Process exit code for a daemon RPC error: 2 = usage / not found, else 1.
+fn failure_code(error: &nodestone_core::Error) -> i32 {
+    match error.code {
+        nodestone_core::ErrorCode::InvalidArgument | nodestone_core::ErrorCode::NotFound => 2,
+        _ => 1,
     }
-    result
 }
 
-fn cmd_run_inner(
+fn cmd_run(
     cli: &Cli,
     args: &MatrixArgs,
     run_args: &MatrixRunArgs,
-    log: &LogSession,
-) -> Result<()> {
-    let peers_enabled = run_args.peers.map(Toggle::enabled).unwrap_or(true);
-    let web_seeds_enabled = run_args.web_seeds.map(Toggle::enabled).unwrap_or(true);
-    if !peers_enabled && !web_seeds_enabled {
-        return Err(Error::Usage(
-            "--peers off and --web-seeds off would leave no download path".into(),
-        ));
-    }
-    let work = &args.work_dir;
-    std::fs::create_dir_all(work).map_err(|e| Error::io(work.display(), e))?;
-
-    let client = open_client(cli, args)?;
-    client.refresh_manifest().map_err(sdk_error)?;
-    let listings = client.list_torrents().map_err(sdk_error)?;
-    let hash = resolve_hash(&listings, &run_args.torrent)?;
-    let delivery = client.get_torrent(&hash).map_err(sdk_error)?;
-
-    let full = Corpus::from_resolved(
-        delivery.meta.name.clone(),
-        delivery.meta.torrenthash.clone(),
-        Path::new(&delivery.meta.torrent_file),
-        delivery
-            .meta
-            .real_files()
-            .map(|f| CorpusFile {
-                rel_path: f.rel_path.clone(),
-                size: f.size,
-                nsfid: f.nsfid.clone(),
-                orig_url: f.orig_url.clone(),
-            })
-            .collect(),
-    )?
-    .with_mirror_sources(client.web_seed_mirror_sources());
-    let corpus = full.sample(run_args.max_files, run_args.max_bytes);
-    if corpus.is_empty() {
-        return Err(Error::Usage("the sampled corpus is empty".into()));
-    }
-
-    let settings = Settings {
-        work_dir: work.clone(),
-        sdk_dir: std::env::var_os("NODESTONE_SDK_DIR").map(PathBuf::from),
-        timeout: Duration::from_secs(run_args.timeout),
-        rounds: run_args.rounds.max(1),
-        clean: !run_args.keep,
-        diag: Arc::new(Diag::new(run_args.verbose)),
-        stall_timeout_seconds: run_args
-            .stall_timeout
-            .map_or(0, |v| v.clamp(i32::MIN as i64, i32::MAX as i64) as i32),
-        providers: client.providers(),
-        peers_enabled,
-        web_seeds_enabled,
+) -> std::result::Result<i32, Failure> {
+    let daemon = crate::dclient::ensure(cli).map_err(|e| Failure::other(e.to_string()))?;
+    let params = crate::proto::MatrixTaskParams {
+        work_dir: args.work_dir.to_string_lossy().into_owned(),
+        run: run_args.clone(),
     };
-    let settings = Settings {
-        diag: match log.recorder() {
-            Some(recorder) => Arc::new(Diag::with_recorder(run_args.verbose, recorder.clone())),
-            None => Arc::new(Diag::new(run_args.verbose)),
-        },
-        ..settings
-    };
-
-    let engines: Vec<Engine> = run_args
-        .engine
-        .iter()
-        .map(|e| e.parse())
-        .collect::<Result<Vec<_>>>()?;
-    let filters: Vec<SourceFilter> = run_args
-        .sources
-        .iter()
-        .map(|f| SourceFilter::parse(f))
-        .collect::<Result<Vec<_>>>()?;
-    let mut matrix = Matrix::full(corpus.clone(), settings.clone()).narrowed_to(
-        &engines,
-        &filters,
-        &run_args.level,
-    );
-    if !web_seeds_enabled {
-        matrix.cells.retain(|cell| cell.engine != Engine::Plain);
-    }
-    if matrix.is_empty() {
-        return Err(Error::Usage(
-            "no cell matches the requested engines, sources, levels, and source switches".into(),
-        ));
-    }
-    if log.is_logging() {
-        let cells: Vec<String> = matrix.cells.iter().map(|cell| cell.id()).collect();
-        log.event(
-            "matrix",
-            "plan",
-            plan_event_fields(
-                &corpus,
-                &settings,
-                run_args.timeout,
-                peers_enabled,
-                web_seeds_enabled,
-                &cells,
-            ),
-        );
-    }
-
-    if run_args.dry_run {
-        println!("{} — {}", corpus.label, corpus.summary());
-        for cell in &matrix.cells {
-            println!("{cell}");
+    let params = serde_json::to_value(params).map_err(|e| Failure::other(e.to_string()))?;
+    let subscription = daemon.subscribe();
+    let (id, _merged) = crate::dclient::submit_task(&daemon, "matrix", params)
+        .map_err(|e| Failure::other(e.to_string()))?;
+    loop {
+        let Some(event) = subscription.recv_timeout(Duration::from_millis(500)) else {
+            continue;
+        };
+        if event.topic != "task.finished" {
+            continue;
         }
-        return Ok(());
-    }
-
-    if !args.json {
-        println!("{} — {}", corpus.label, corpus.summary());
-        println!(
-            "{} cells x {} round(s), work dir {}",
-            matrix.len(),
-            settings.rounds,
-            work.display()
-        );
-    }
-
-    let cancel = Arc::new(AtomicBool::new(false));
-    {
-        // A single Ctrl-C sets the flag; the engines poll it and stop cleanly,
-        // so an interrupted run still reports what it measured.
-        let cancel = Arc::clone(&cancel);
-        let _ = ctrlc_hook(cancel);
-    }
-
-    let mut outcomes: Vec<RunOutcome> = Vec::new();
-    for round in 0..settings.rounds {
-        for cell in &matrix.cells {
-            if cancel.load(Ordering::Relaxed) {
-                break;
-            }
-            let outcome = run_cell(
-                cli,
-                args,
-                &corpus,
-                &settings,
-                *cell,
-                round,
-                Arc::clone(&cancel),
-            );
-            if !args.json {
-                match outcome.mib_per_second() {
-                    Some(speed) => println!(
-                        "  {:<18} {:>12}  {:>6.1}s  {}/{} files",
-                        cell.id(),
-                        nodestone_matrix::report::human_rate(speed),
-                        outcome.elapsed.as_secs_f64(),
-                        outcome.files_ok,
-                        outcome.files_total
-                    ),
-                    None => println!(
-                        "  {:<18} failed after {:.1}s: {}",
-                        cell.id(),
-                        outcome.elapsed.as_secs_f64(),
-                        outcome.error.as_deref().unwrap_or("unknown")
-                    ),
+        if event.data.get("id").and_then(Value::as_u64) != Some(id) {
+            continue;
+        }
+        let status = event
+            .data
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("failed");
+        let result = event.data.get("result").cloned().unwrap_or(Value::Null);
+        let error = event.data.get("error").cloned().unwrap_or(Value::Null);
+        let lines: Vec<&str> = event
+            .data
+            .get("lines")
+            .and_then(Value::as_array)
+            .map(|lines| lines.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        if status == "done" {
+            if args.json {
+                if let Some(text) = result.get("json").and_then(Value::as_str) {
+                    println!("{text}");
+                }
+            } else {
+                for line in lines {
+                    println!("{line}");
                 }
             }
-            outcomes.push(outcome);
+            return Ok(0);
         }
-    }
-
-    let report = Report::from_outcomes(&corpus, &settings, outcomes);
-    if let Some(path) = &run_args.out {
-        let text = if path.extension().is_some_and(|e| e == "json") {
-            report.to_json()
-        } else {
-            format!("{}\n\n{}", report.table(), report.speedups())
+        if status == "cancelled" {
+            return Err(Failure {
+                code: 130,
+                message: "matrix task was cancelled".to_string(),
+            });
+        }
+        // The daemon records the task's exit code; matrix usage errors (2) are
+        // what `matrix run` has always returned for bad flags or torrent names.
+        let code = result.get("code").and_then(Value::as_i64).unwrap_or(1) as i32;
+        let message = match &error {
+            Value::String(text) => text.clone(),
+            Value::Object(map) => map
+                .get("message")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| "matrix task failed".to_string()),
+            _ => "matrix task failed".to_string(),
         };
-        std::fs::write(path, text).map_err(|e| Error::io(path.display(), e))?;
-        if !args.json {
-            println!("\nwrote {}", path.display());
-        }
+        return Err(Failure { code, message });
     }
-
-    if args.json {
-        println!("{}", report.to_json());
-    } else {
-        println!("\n{}", report.table());
-        println!("{}", report.speedups());
-    }
-    Ok(())
 }
 
 fn plan_event_fields(
@@ -414,7 +266,6 @@ fn plan_event_fields(
 
 fn run_cell(
     cli: &Cli,
-    _args: &MatrixArgs,
     corpus: &Corpus,
     settings: &Settings,
     cell: nodestone_matrix::Cell,
@@ -537,23 +388,44 @@ fn run_cell(
     outcome
 }
 
-fn open_client(cli: &Cli, args: &MatrixArgs) -> Result<nodestone_core::Client> {
-    let cache = args.work_dir.join("sdk-cache");
-    let downloads = args.work_dir.join("sdk-files");
-    std::fs::create_dir_all(&cache).map_err(|e| Error::io(cache.display(), e))?;
-    std::fs::create_dir_all(&downloads).map_err(|e| Error::io(downloads.display(), e))?;
-    let mut config = nodestone_core::Config::minecraft(cache, downloads);
-    config.providers = crate::cli::load_providers(cli).map_err(sdk_error)?;
-    config.options.extra_trackers = cli.tracker.clone();
-    crate::cli::apply_proxy_choice(&mut config.options.proxy, &cli.proxy, &cli.no_proxy);
-    nodestone_core::Client::open(config).map_err(sdk_error)
+/// Public entry points used by the daemon's matrix task: the same run_cell,
+/// resolve_hash and plan_event_fields the CLI used to call directly.
+pub fn resolve_hash_public(
+    listings: &[nodestone_core::TorrentListing],
+    wanted: &str,
+) -> Result<String> {
+    resolve_hash(listings, wanted)
 }
 
-fn sdk_error(error: nodestone_core::Error) -> Error {
-    Error::Sdk {
-        code: error.code as i32,
-        message: format!("{}: {}", error.code_name(), error.message),
-    }
+pub fn plan_event_fields_public(
+    corpus: &Corpus,
+    settings: &Settings,
+    timeout_seconds: u64,
+    peers_enabled: bool,
+    web_seeds_enabled: bool,
+    cells: &[String],
+) -> serde_json::Value {
+    plan_event_fields(
+        corpus,
+        settings,
+        timeout_seconds,
+        peers_enabled,
+        web_seeds_enabled,
+        cells,
+    )
+}
+
+/// Runs one cell with the CLI's proxy/tracker flags. Used by the daemon's
+/// matrix task.
+pub fn run_cell_public(
+    cli: &Cli,
+    corpus: &Corpus,
+    settings: &Settings,
+    cell: nodestone_matrix::Cell,
+    round: usize,
+    cancel: Arc<AtomicBool>,
+) -> RunOutcome {
+    run_cell(cli, corpus, settings, cell, round, cancel)
 }
 
 fn resolve_hash(listings: &[nodestone_core::TorrentListing], wanted: &str) -> Result<String> {
@@ -584,64 +456,16 @@ fn short(hash: &str) -> &str {
     hash.get(..12).unwrap_or(hash)
 }
 
+pub fn truncate_public(text: &str, width: usize) -> String {
+    truncate(text, width)
+}
+
 fn truncate(text: &str, width: usize) -> String {
     if text.len() <= width {
         text.to_string()
     } else {
         format!("...{}", &text[text.len() - (width - 3)..])
     }
-}
-
-/// The flag a console signal sets, so an interrupted run still reports what it
-/// measured instead of vanishing.
-static CANCEL_FLAG: std::sync::OnceLock<Arc<AtomicBool>> = std::sync::OnceLock::new();
-
-fn request_cancel() {
-    if let Some(flag) = CANCEL_FLAG.get() {
-        flag.store(true, Ordering::Relaxed);
-    }
-}
-
-fn ctrlc_hook(cancel: Arc<AtomicBool>) -> std::io::Result<()> {
-    // The dependency set is deliberately small, so the signal handling is the
-    // two platform primitives rather than a crate: both just raise a flag the
-    // engines poll.
-    let _ = CANCEL_FLAG.set(Arc::clone(&cancel));
-
-    #[cfg(windows)]
-    {
-        unsafe extern "system" fn handler(_signal: u32) -> i32 {
-            request_cancel();
-            1
-        }
-        unsafe {
-            SetConsoleCtrlHandler(Some(handler), 1);
-        }
-    }
-    #[cfg(unix)]
-    {
-        extern "C" fn handler(_signal: i32) {
-            request_cancel();
-        }
-        unsafe {
-            signal(2, handler as extern "C" fn(i32) as usize);
-        }
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
-#[link(name = "kernel32")]
-extern "system" {
-    fn SetConsoleCtrlHandler(
-        handler: Option<unsafe extern "system" fn(u32) -> i32>,
-        add: i32,
-    ) -> i32;
-}
-
-#[cfg(unix)]
-extern "C" {
-    fn signal(signum: i32, handler: usize) -> usize;
 }
 
 #[cfg(test)]

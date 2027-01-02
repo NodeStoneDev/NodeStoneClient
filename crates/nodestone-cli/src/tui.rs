@@ -14,14 +14,9 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use nodestone_core::{
-    BatchItem, CancelHandle, Client, Error, Progress, Result, SeedState, SeedStatus,
-    TorrentListing, TorrentMeta,
-};
+use nodestone_core::{Error, Result, SeedStatus, TorrentListing, TorrentMeta};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -35,8 +30,9 @@ use unicode_width::UnicodeWidthStr;
 use nodestone_diagnostics::{CurveBuilder, SpeedCurve, TotalsTracker, DEFAULT_BUCKET_MS};
 
 use crate::cli::Cli;
-use crate::output::{human_bytes, human_rate, percent};
-use crate::state::{now_unix, DaemonState, SeedEntry};
+use crate::dclient::{Daemon, Subscription};
+use crate::output::{human_bytes, human_rate};
+use crate::state::SeedEntry;
 
 /// Terminal palette modelled on the default Tokyo Night scheme used by the
 /// user's Neovim, so the client looks at home in the same terminal.
@@ -173,10 +169,6 @@ pub enum MessageKind {
 #[derive(Debug, Clone, Default)]
 pub struct TaskProgress {
     pub line: String,
-    /// Bytes downloaded so far, used to derive the instantaneous speed.
-    pub bytes_done: i64,
-    /// Cumulative rate reported by the engine, bytes per second.
-    pub rate: f64,
 }
 
 /// In-memory speed history for the current task, drawn as a curve in the
@@ -220,33 +212,15 @@ impl SpeedTracker {
     }
 }
 
-/// Result of a background task, delivered on the UI's channel.
-#[derive(Debug)]
-pub enum TaskEvent {
-    Progress(TaskProgress),
-    Finished {
-        ok: bool,
-        lines: Vec<String>,
-        /// Lines worth remembering in the messages pane.
-        notice: String,
-    },
-}
-
 /// A running background task.
 pub struct Task {
-    cancel: CancelHandle,
-    rx: Receiver<TaskEvent>,
+    /// The daemon-side task id.
+    id: u64,
     progress: TaskProgress,
     /// A manifest refresh refreshes the listing when it completes.
     refresh: bool,
     /// When the task started, for speed curve timestamps.
     started: Instant,
-}
-
-impl Task {
-    fn cancel(&self) {
-        self.cancel.cancel();
-    }
 }
 
 /// Where the focus is.
@@ -287,7 +261,6 @@ impl Mode {
 
 /// The whole TUI state. Kept free of terminal I/O so tests can drive it.
 pub struct App {
-    /// Where the manifest comes from; used to open a client lazily.
     cli: Cli,
     pub listings: Vec<TorrentListing>,
     /// Indexes into `listings` after the `/` filter.
@@ -306,6 +279,7 @@ pub struct App {
     pub detail_scroll: usize,
     pub detail: Option<TorrentMeta>,
     pub detail_error: Option<String>,
+    /// Seeds in the daemon's live seed set (the only place they exist).
     pub seeds: Vec<SeedEntry>,
     pub seed_status: Vec<SeedStatus>,
     pub manifest_revision: i64,
@@ -315,20 +289,20 @@ pub struct App {
     pub cached_dir: PathBuf,
     /// Download speed curve of the current (or most recent) task.
     pub speed: SpeedTracker,
+    /// Connection to the daemon, opened on first use.
+    daemon: Option<Daemon>,
+    /// The daemon's event stream, opened together with `daemon`.
+    events: Option<Subscription>,
 }
 
 impl App {
     /// Builds the state and loads the manifest listing.
     ///
-    /// When the client cannot be opened (for example a fresh install in an
+    /// When the daemon cannot be reached (for example a fresh install in an
     /// offline environment) the interface still opens with the error shown in
     /// the messages pane, so the command line and help remain usable.
     pub fn new(cli: Cli) -> Self {
         let cached_dir = crate::cli::data_dir();
-        let state_path = crate::cli::state_path(&cli);
-        let seeds = DaemonState::load(&state_path)
-            .map(|s| s.seeds)
-            .unwrap_or_default();
         let mut app = App {
             cli,
             listings: Vec::new(),
@@ -347,7 +321,7 @@ impl App {
             detail_scroll: 0,
             detail: None,
             detail_error: None,
-            seeds,
+            seeds: Vec::new(),
             seed_status: Vec::new(),
             manifest_revision: -1,
             manifest_error: None,
@@ -355,35 +329,67 @@ impl App {
             show_help: false,
             cached_dir,
             speed: SpeedTracker::default(),
+            daemon: None,
+            events: None,
         };
         app.push_message(MessageKind::Info, "press ? for keybindings, :q to quit");
-        let cli = app.cli.clone();
-        app.reload(&cli);
+        let _ = app.connect();
+        app.reload();
         app
     }
 
-    fn client_for(&self, cli: &Cli) -> Result<Client> {
-        Client::open(crate::cli::build_config(cli)?)
+    /// Ensures the daemon is up and subscribes to its event stream once.
+    fn connect(&mut self) -> std::result::Result<(), String> {
+        if self.daemon.is_none() {
+            let mut cli = self.cli.clone();
+            // A TUI is a direct user session: never keep a proxy between peers.
+            if cli.proxy.is_none() {
+                cli.proxy = Some(crate::cli::ProxyChoice::Disabled);
+            }
+            let daemon = crate::dclient::ensure(&cli).map_err(|error| error.to_string())?;
+            let events = daemon.subscribe();
+            self.seeds = seeds_from_snapshot(&daemon.snapshot().map_err(|e| e.to_string())?);
+            self.daemon = Some(daemon);
+            self.events = Some(events);
+        }
+        Ok(())
     }
 
-    /// Loads the listing from the cached manifest, then spawns a background
-    /// refresh when nothing is cached yet.
-    fn reload(&mut self, cli: &Cli) {
-        match try_load_cached(cli) {
-            Ok((listings, revision)) => {
-                self.listings = listings;
-                self.manifest_revision = revision;
-                self.manifest_error = None;
-                self.apply_filter();
+    /// Loads the listing from the daemon's cached manifest, then spawns a
+    /// background refresh when nothing is cached yet.
+    fn reload(&mut self) {
+        match self.manifest(false) {
+            Ok(()) => {
                 if self.listings.is_empty() {
                     spawn_job(self, JobKind::Refresh);
                 }
             }
             Err(error) => {
-                self.manifest_error = Some(error.to_string());
+                self.manifest_error = Some(error.clone());
                 self.push_message(MessageKind::Error, format!("manifest: {error}"));
             }
         }
+    }
+
+    /// Fetches the manifest listing (optionally refreshing it first).
+    fn manifest(&mut self, refresh: bool) -> std::result::Result<(), String> {
+        self.connect()?;
+        let daemon = self.daemon.as_ref().expect("connected");
+        let view = daemon
+            .rpc("manifest.list", serde_json::json!({ "refresh": refresh }))
+            .map_err(|error| error.to_string())?;
+        self.apply_manifest(&view)
+    }
+
+    fn apply_manifest(&mut self, view: &serde_json::Value) -> std::result::Result<(), String> {
+        let listings: Vec<TorrentListing> =
+            serde_json::from_value(view.get("torrents").cloned().unwrap_or_default())
+                .map_err(|error| format!("manifest listings: {error}"))?;
+        self.manifest_revision = view.get("revision").and_then(|v| v.as_i64()).unwrap_or(-1);
+        self.listings = listings;
+        self.manifest_error = None;
+        self.apply_filter();
+        Ok(())
     }
 
     /// Applies the `/` filter to the listing and keeps the selection in range.
@@ -432,24 +438,32 @@ impl App {
         }
     }
 
-    /// Loads torrent details for the selected row (offline-capable: reads the
-    /// cached torrent metadata when the manifest cache has it).
+    /// Loads torrent details for the selected row through the daemon.
     pub fn refresh_detail(&mut self) {
         let Some(listing) = self.selected_listing().cloned() else {
             return;
         };
-        let client = match self.client_for(&self.cli) {
-            Ok(client) => client,
-            Err(error) => {
-                self.detail_error = Some(error.to_string());
-                return;
-            }
-        };
-        match client.get_torrent(&listing.torrenthash) {
-            Ok(delivery) => {
-                self.detail = Some(delivery.meta);
-                self.detail_error = None;
-            }
+        if let Err(error) = self.connect() {
+            self.detail_error = Some(error);
+            return;
+        }
+        let daemon = self.daemon.as_ref().expect("connected");
+        match daemon.rpc(
+            "torrent.detail",
+            serde_json::json!({ "hash_or_name": listing.torrenthash }),
+        ) {
+            Ok(view) => match serde_json::from_value::<TorrentMeta>(
+                view.get("meta").cloned().unwrap_or_default(),
+            ) {
+                Ok(meta) => {
+                    self.detail = Some(meta);
+                    self.detail_error = None;
+                }
+                Err(error) => {
+                    self.detail = None;
+                    self.detail_error = Some(format!("torrent metadata: {error}"));
+                }
+            },
             Err(error) => {
                 self.detail = None;
                 self.detail_error = Some(error.to_string());
@@ -457,18 +471,34 @@ impl App {
         }
     }
 
-    /// Refreshes seed status for every recorded torrent.
+    /// Refreshes seed status from the daemon's seed set.
     pub fn refresh_seeds(&mut self) {
-        let Ok(client) = self.client_for(&self.cli) else {
+        if self.connect().is_err() {
             return;
-        };
-        let mut statuses = Vec::new();
-        for entry in &self.seeds {
-            if let Ok(status) = client.seed_status_for(&entry.torrenthash) {
-                statuses.push(status);
+        }
+        let daemon = self.daemon.as_ref().expect("connected");
+        if let Ok(view) = daemon.rpc("seed.list", serde_json::json!({})) {
+            if let Ok(seeds) = serde_json::from_value::<Vec<crate::proto::SeedView>>(
+                view.get("seeds").cloned().unwrap_or_default(),
+            ) {
+                self.apply_seeds(&seeds);
             }
         }
-        self.seed_status = statuses;
+    }
+
+    fn apply_seeds(&mut self, seeds: &[crate::proto::SeedView]) {
+        self.seed_status = seeds.iter().map(|seed| seed.status.clone()).collect();
+        self.seeds = seeds
+            .iter()
+            .map(|seed| SeedEntry {
+                torrenthash: seed.status.torrenthash.clone(),
+                name: seed.status.name.clone(),
+                torrent_file: String::new(),
+                content_path: String::new(),
+                added_unix: seed.added_unix,
+                enabled: true,
+            })
+            .collect();
     }
 
     pub fn seed_status_for(&self, hash: &str) -> Option<&SeedStatus> {
@@ -488,35 +518,122 @@ impl App {
         self.task.is_some()
     }
 
-    /// Polls messages from the running task; returns true if anything changed.
+    /// Drains task events from the daemon stream; returns true if anything
+    /// changed. Events for other clients' tasks are ignored.
     pub fn tick_task(&mut self) -> bool {
-        let Some(task) = self.task.as_mut() else {
-            return false;
-        };
+        let task_id = self.task.as_ref().map(|task| task.id);
         let mut changed = false;
-        let mut finished: Option<(bool, Vec<String>, String)> = None;
-        while let Ok(event) = task.rx.try_recv() {
-            match event {
-                TaskEvent::Progress(progress) => {
-                    if progress.bytes_done > 0 {
-                        let elapsed_ms = task.started.elapsed().as_millis() as u64;
-                        self.speed
-                            .push(elapsed_ms, progress.bytes_done, progress.rate);
-                    }
-                    task.progress = progress;
-                    changed = true;
-                }
-                TaskEvent::Finished {
-                    ok, lines, notice, ..
-                } => {
-                    finished = Some((ok, lines, notice));
-                    break;
+        let mut finished: Option<(bool, Vec<String>, String, bool)> = None;
+        let mut events = self.events.as_ref().map(|_| Vec::new());
+        if let Some(buffer) = events.as_mut() {
+            if let Some(subscription) = &self.events {
+                while let Some(event) = subscription.try_next() {
+                    buffer.push(event);
                 }
             }
         }
-        if let Some((ok, lines, notice)) = finished {
-            let refresh = self.task.as_ref().map(|t| t.refresh).unwrap_or(false);
+        for event in events.unwrap_or_default() {
+            match event.topic.as_str() {
+                "resync" => {
+                    self.refresh_seeds();
+                    let _ = self.manifest(false);
+                    changed = true;
+                }
+                "seed.status" => {
+                    if let Ok(seeds) = serde_json::from_value::<Vec<crate::proto::SeedView>>(
+                        event.data.get("seeds").cloned().unwrap_or_default(),
+                    ) {
+                        self.apply_seeds(&seeds);
+                        changed = true;
+                    }
+                }
+                "manifest.updated" => {
+                    let _ = self.manifest(false);
+                    changed = true;
+                }
+                "task.progress" => {
+                    let (Some(id), Some(task)) = (task_id, self.task.as_mut()) else {
+                        continue;
+                    };
+                    if event.data.get("id").and_then(|v| v.as_u64()) != Some(id) {
+                        continue;
+                    }
+                    let bytes_done = event
+                        .data
+                        .get("bytes_done")
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(0);
+                    let rate = event
+                        .data
+                        .get("rate")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0);
+                    if bytes_done > 0 {
+                        let elapsed_ms = task.started.elapsed().as_millis() as u64;
+                        self.speed.push(elapsed_ms, bytes_done, rate);
+                    }
+                    let line = event
+                        .data
+                        .get("line")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    let phase = event
+                        .data
+                        .get("phase")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("downloading");
+                    task.progress = TaskProgress {
+                        line: progress_line(phase, &line),
+                    };
+                    changed = true;
+                }
+                "task.finished" => {
+                    let Some(id) = task_id else { continue };
+                    if event.data.get("id").and_then(|v| v.as_u64()) != Some(id) {
+                        continue;
+                    }
+                    let status = event
+                        .data
+                        .get("status")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("failed");
+                    let lines: Vec<String> = event
+                        .data
+                        .get("lines")
+                        .and_then(|v| v.as_array())
+                        .map(|lines| {
+                            lines
+                                .iter()
+                                .filter_map(|line| line.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let error = event
+                        .data
+                        .get("error")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    let result = event.data.get("result").cloned().unwrap_or_default();
+                    let ok = status == "done";
+                    let notice = match status {
+                        "done" => task_notice(&result, &lines),
+                        "cancelled" => "task cancelled".to_string(),
+                        _ => format!("task failed: {error}"),
+                    };
+                    let refresh = self.task.as_ref().is_some_and(|task| task.refresh);
+                    finished = Some((ok, lines, notice, refresh));
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if let Some((ok, mut lines, notice, refresh)) = finished {
             self.task = None;
+            if lines.is_empty() {
+                lines.push(notice.clone());
+            }
             self.output = lines;
             self.output_scroll = 0;
             self.view = View::Output;
@@ -529,41 +646,55 @@ impl App {
                 notice,
             );
             if refresh && ok {
-                self.load_cached();
+                let _ = self.manifest(false);
             }
+            self.refresh_seeds();
             return true;
         }
         changed
     }
+}
 
-    /// Loads the listing from the local manifest only, never touching the
-    /// network. Used at startup and after a refresh task.
-    fn load_cached(&mut self) {
-        match try_load_cached(&self.cli) {
-            Ok((listings, revision)) => {
-                self.listings = listings;
-                self.manifest_revision = revision;
-                self.manifest_error = None;
-                self.apply_filter();
-            }
-            Err(error) => {
-                self.manifest_error = Some(error.to_string());
-                self.push_message(MessageKind::Error, format!("manifest: {error}"));
-            }
-        }
+fn seeds_from_snapshot(snapshot: &crate::proto::Snapshot) -> Vec<SeedEntry> {
+    snapshot
+        .seeds
+        .iter()
+        .map(|seed| SeedEntry {
+            torrenthash: seed.status.torrenthash.clone(),
+            name: seed.status.name.clone(),
+            torrent_file: String::new(),
+            content_path: String::new(),
+            added_unix: seed.added_unix,
+            enabled: true,
+        })
+        .collect()
+}
+
+/// Formats a daemon progress line the way the TUI has always shown it.
+fn progress_line(phase: &str, line: &str) -> String {
+    if line.is_empty() {
+        return String::new();
+    }
+    match phase {
+        "preparing" => format!("preparing {line}"),
+        _ => line.to_string(),
     }
 }
 
-/// Opens a client in cache-only mode (no manifest refresh) and lists torrents.
-fn try_load_cached(cli: &Cli) -> Result<(Vec<TorrentListing>, i64)> {
-    let mut config = crate::cli::build_config(cli)?;
-    // Never fetch the manifest from this path: the TUI renders immediately
-    // from whatever is on disk.
-    config.options.manifest_ttl_seconds = -1;
-    let client = Client::open(config)?;
-    let listings = client.list_torrents()?;
-    let revision = client.local_revision();
-    Ok((listings, revision))
+fn task_notice(result: &serde_json::Value, lines: &[String]) -> String {
+    match result.get("kind").and_then(|v| v.as_str()) {
+        Some("refresh") => {
+            let revision = result
+                .get("revision")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(-1);
+            format!("manifest refreshed (revision {revision})")
+        }
+        _ => lines
+            .last()
+            .cloned()
+            .unwrap_or_else(|| "task finished".to_string()),
+    }
 }
 
 /// Kinds of background task the TUI can run.
@@ -573,224 +704,77 @@ enum JobKind {
     Refresh,
 }
 
+/// Submits one daemon task. Progress and completion arrive through the event
+/// stream subscribed in `App::connect`; there is no local worker thread.
 fn spawn_job(app: &mut App, kind: JobKind) {
     if app.busy() {
         app.push_message(MessageKind::Info, "a task is already running");
         return;
     }
-    let cli = app.cli.clone();
-    let (tx, rx) = mpsc::channel();
-    let cancel = CancelHandle::new();
     let label = match &kind {
         JobKind::Download { hash } => format!("download {}", short_hash(hash)),
         JobKind::Seed { hash } => format!("seed {}", short_hash(hash)),
         JobKind::Refresh => "refresh manifest".to_string(),
     };
-    let thread_cancel = cancel.clone();
-    let refresh = matches!(kind, JobKind::Refresh);
-    std::thread::spawn(move || {
-        let outcome = run_job(&cli, kind, &thread_cancel, &tx);
-        let _ = tx.send(outcome);
-    });
-    app.speed.reset();
-    let progress = TaskProgress {
-        line: format!("{label}: starting…"),
-        ..TaskProgress::default()
+    if let Err(error) = app.connect() {
+        app.push_message(MessageKind::Error, format!("daemon: {error}"));
+        return;
+    }
+    let daemon = app.daemon.as_ref().expect("connected");
+    let submitted = match &kind {
+        JobKind::Refresh => daemon.rpc("manifest.refresh", serde_json::json!({})),
+        JobKind::Download { hash } => {
+            let params = crate::proto::DownloadParams {
+                hash: Some(hash.clone()),
+                label: Some(label.clone()),
+                ..crate::proto::DownloadParams::default()
+            };
+            daemon.rpc(
+                "task.submit",
+                serde_json::json!({ "kind": "download", "params": params }),
+            )
+        }
+        JobKind::Seed { hash } => {
+            daemon.rpc("seed.add", serde_json::json!({ "name_or_hash": hash }))
+        }
     };
+    let result = match submitted {
+        Ok(result) => result,
+        Err(error) => {
+            app.push_message(MessageKind::Error, error.to_string());
+            return;
+        }
+    };
+    // `manifest.refresh` and `task.submit` both answer with the task id;
+    // `seed.add` returns `task` only when the files still have to download,
+    // and an already-seeded or locally complete seed reports its state.
+    let task_id = result
+        .get("id")
+        .and_then(|value| value.as_u64())
+        .or_else(|| result.get("task").and_then(|value| value.as_u64()));
+    let Some(id) = task_id else {
+        let state = result
+            .get("state")
+            .and_then(|value| value.as_str())
+            .unwrap_or("queued");
+        let name = result
+            .get("name")
+            .and_then(|value| value.as_str())
+            .unwrap_or(&label);
+        app.push_message(MessageKind::Success, format!("seed {name}: {state}"));
+        app.refresh_seeds();
+        return;
+    };
+    app.speed.reset();
+    let refresh = matches!(kind, JobKind::Refresh);
     app.task = Some(Task {
-        cancel,
-        rx,
-        progress,
+        id,
+        progress: TaskProgress {
+            line: format!("{label}: starting…"),
+        },
         refresh,
         started: Instant::now(),
     });
-}
-
-fn send_progress(
-    tx: &Sender<TaskEvent>,
-    label: &str,
-    line: impl Into<String>,
-    _fraction: f64,
-    bytes_done: i64,
-    rate: f64,
-) {
-    let _ = tx.send(TaskEvent::Progress(TaskProgress {
-        line: format!("{label}: {}", line.into()),
-        bytes_done,
-        rate,
-    }));
-}
-
-fn run_job(cli: &Cli, kind: JobKind, cancel: &CancelHandle, tx: &Sender<TaskEvent>) -> TaskEvent {
-    let label = match &kind {
-        JobKind::Download { hash } => format!("download {}", short_hash(hash)),
-        JobKind::Seed { hash } => format!("seed {}", short_hash(hash)),
-        JobKind::Refresh => "refresh manifest".to_string(),
-    };
-    let finished =
-        |ok: bool, lines: Vec<String>, notice: String| TaskEvent::Finished { ok, lines, notice };
-    let run = || -> Result<(bool, Vec<String>, String)> {
-        let mut config = crate::cli::build_config(cli)?;
-        // A TUI is a direct user session: never keep a proxy between peers.
-        if cli.proxy.is_none() {
-            config.options.proxy.mode = nodestone_core::ProxyMode::Disabled;
-            config.options.proxy.url = None;
-            config.options.proxy.no_proxy = None;
-        }
-        let client = Arc::new(Client::open(config)?);
-        match kind {
-            JobKind::Refresh => {
-                send_progress(tx, &label, "contacting providers…", 0.0, 0, 0.0);
-                let revision = client.refresh_manifest_with_cancel(cancel)?;
-                let listings = client.list_torrents()?;
-                let mut lines = vec![format!(
-                    "manifest revision {revision} ({} torrents)",
-                    listings.len()
-                )];
-                for listing in listings.iter().take(100) {
-                    lines.push(format!(
-                        "{:12}  {:32}  {}",
-                        short_hash(&listing.torrenthash),
-                        truncate(&listing.name, 32),
-                        listing.delivery_kind
-                    ));
-                }
-                Ok((
-                    true,
-                    lines,
-                    format!("manifest refreshed (revision {revision})"),
-                ))
-            }
-            JobKind::Download { hash } => {
-                let delivery = client.get_torrent_with_cancel(&hash, cancel)?;
-                let meta = delivery.meta;
-                let urls: Vec<String> = meta
-                    .real_files()
-                    .filter_map(|f| f.orig_url.clone())
-                    .collect();
-                if urls.is_empty() {
-                    return Err(Error::local("torrent has no resolvable origin URLs"));
-                }
-                let label_progress = label.clone();
-                let mut on_progress = |p: Progress| {
-                    send_progress(
-                        tx,
-                        &label_progress,
-                        format!(
-                            "{} files {}/{}  {}  {}",
-                            percent(p.fraction()),
-                            p.files_done,
-                            p.files_total,
-                            human_bytes(p.bytes_done),
-                            human_rate(p.rate)
-                        ),
-                        p.fraction(),
-                        p.bytes_done,
-                        p.rate,
-                    );
-                };
-                let mut on_prepare = |p: Progress| {
-                    send_progress(
-                        tx,
-                        &label_progress,
-                        format!(
-                            "preparing {}/{} files ({})",
-                            p.files_done,
-                            p.files_total,
-                            human_bytes(p.bytes_total)
-                        ),
-                        0.0,
-                        0,
-                        0.0,
-                    );
-                };
-                let outcome = client.fetch_files_with_prepare_progress(
-                    &urls,
-                    Some(&mut on_progress),
-                    Some(&mut on_prepare),
-                    Some(cancel.clone()),
-                )?;
-                let mut lines = vec![
-                    format!("torrent  {} ({})", meta.name, meta.torrenthash),
-                    format!(
-                        "files    {} ok, {} failed, {} verified, {} unverifiable",
-                        outcome.ok_count(),
-                        outcome.failure_count(),
-                        outcome.files_verified,
-                        outcome.files_unverifiable
-                    ),
-                    format!("payload  {}", human_bytes(payload_bytes(&meta))),
-                ];
-                for item in &outcome.results {
-                    match item {
-                        BatchItem::File(file) => lines.push(format!("ok    {}", file.local_path)),
-                        BatchItem::Failure(failure) => lines.push(format!(
-                            "FAIL  {} : {} ({})",
-                            failure.nsfid_or_url, failure.message, failure.code_name
-                        )),
-                    }
-                }
-                let notice = if outcome.is_total_success() {
-                    format!(
-                        "downloaded {} files ({})",
-                        outcome.ok_count(),
-                        human_bytes(payload_bytes(&meta))
-                    )
-                } else {
-                    format!(
-                        "download finished with {} failures",
-                        outcome.failure_count()
-                    )
-                };
-                Ok((outcome.is_total_success(), lines, notice))
-            }
-            JobKind::Seed { hash } => {
-                let delivery = client.get_torrent_with_cancel(&hash, cancel)?;
-                let meta = delivery.meta;
-                let download_dir = client.download_dir().to_path_buf();
-                let seed_hash = client.seed_torrent(
-                    &meta.torrent_file,
-                    Some(&download_dir.to_string_lossy().replace('\\', "/")),
-                )?;
-                let state_file = crate::cli::state_path(cli);
-                let mut state = DaemonState::load(&state_file).unwrap_or_default();
-                state.upsert(SeedEntry {
-                    torrenthash: seed_hash.clone(),
-                    name: meta.name.clone(),
-                    torrent_file: meta.torrent_file.clone(),
-                    content_path: download_dir.to_string_lossy().into_owned(),
-                    added_unix: now_unix(),
-                    enabled: true,
-                });
-                state
-                    .save(&state_file)
-                    .map_err(|e| Error::local(format!("save {}: {e}", state_file.display())))?;
-                let mut lines = vec![format!("seeding {} ({})", meta.name, seed_hash)];
-                for _ in 0..120 {
-                    let status = client.seed_status_for(&seed_hash)?;
-                    lines.push(format!(
-                        "state {}  progress {}  {} peers  up {}",
-                        status.state.as_str(),
-                        percent(status.progress as f64),
-                        status.num_peers,
-                        human_rate(status.upload_rate)
-                    ));
-                    if matches!(status.state, SeedState::Seeding | SeedState::Finished) {
-                        return Ok((true, lines, format!("seeding {}", meta.name)));
-                    }
-                    if cancel.is_cancelled() {
-                        return Err(Error::local("cancelled"));
-                    }
-                    std::thread::sleep(Duration::from_secs(1));
-                }
-                Ok((true, lines, format!("seeding {}", meta.name)))
-            }
-        }
-    };
-    match run() {
-        Ok((ok, lines, notice)) => finished(ok, lines, notice),
-        Err(error) => finished(false, vec![format!("error: {error}")], error.to_string()),
-    }
 }
 
 fn short_hash(hash: &str) -> String {
@@ -1584,12 +1568,13 @@ fn handle_normal_key(app: &mut App, key: KeyEvent) -> bool {
     if key.modifiers.contains(KeyModifiers::CONTROL) {
         match key.code {
             KeyCode::Char('c') => {
-                if let Some(task) = &app.task {
-                    task.cancel();
-                    app.push_message(MessageKind::Info, "cancelling task…");
-                } else {
+                let Some(id) = app.task.as_ref().map(|task| task.id) else {
                     return true;
+                };
+                if let Some(daemon) = &app.daemon {
+                    let _ = daemon.rpc("task.cancel", serde_json::json!({ "id": id }));
                 }
+                app.push_message(MessageKind::Info, "cancelling task…");
                 return false;
             }
             KeyCode::Char('d') => {
@@ -1985,6 +1970,17 @@ fn run_loop(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> Result<i3
     }
 }
 
+/// Reads the manifest listing straight from the SDK's on-disk cache without
+/// any network access and without a daemon. Shell completion must stay
+/// instantaneous and side-effect free, so it cannot go through `ensure()`.
+pub fn local_listings(cli: &Cli) -> std::result::Result<Vec<TorrentListing>, String> {
+    let mut config = crate::cli::build_config(cli).map_err(|e| e.to_string())?;
+    config.options.manifest_ttl_seconds = -1;
+    let client = nodestone_core::Client::open(config).map_err(|e| e.to_string())?;
+    let listings = client.list_torrents().map_err(|e| e.to_string())?;
+    Ok(listings)
+}
+
 /// Shell-completion bridge: the shell completer and the TUI command line share
 /// the same candidate generation from the cached manifest.
 pub mod completion {
@@ -2003,16 +1999,10 @@ pub mod completion {
     /// Uses only the local manifest cache: completion runs inside the shell's
     /// completion machinery, so it must not block on network I/O.
     pub fn torrent_candidates(cli: &Cli, prefix: &str) -> Vec<(String, String)> {
-        let mut config = match crate::cli::build_config(cli) {
-            Ok(config) => config,
+        let listings = match local_listings(cli) {
+            Ok(listings) => listings,
             Err(_) => return Vec::new(),
         };
-        // Never trigger a network refresh from a completion request.
-        config.options.manifest_ttl_seconds = -1;
-        let Ok(client) = Client::open(config) else {
-            return Vec::new();
-        };
-        let listings = client.list_torrents().unwrap_or_default();
         listings
             .into_iter()
             .filter(|listing| {
@@ -2085,6 +2075,8 @@ mod tests {
             show_help: false,
             cached_dir: PathBuf::from("/tmp/nodestone"),
             speed: SpeedTracker::default(),
+            daemon: None,
+            events: None,
         }
     }
 
