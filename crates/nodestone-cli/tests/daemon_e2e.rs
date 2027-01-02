@@ -1856,3 +1856,135 @@ fn concurrent_downloads_sharing_a_torrent_both_finish() {
         extra
     );
 }
+
+#[test]
+fn download_suspends_and_resumes_an_overlapping_seed() {
+    // Two releases share one torrent: the manifest maps the shared file's URL
+    // to the "shared-1.0" torrent. Once that torrent is seeded, downloading
+    // "mc-2.0" adds the same hash to the engine again, which the engine
+    // rejects as a duplicate unless the seed is suspended for the download.
+    let shared_content = b"shared file between two releases".to_vec();
+    let other_content = b"file only in the newer release".to_vec();
+    let shared = build_v2_torrent(
+        "shared-1.0",
+        &[TorrentFile {
+            segments: vec!["fixture.invalid", "fixture", "shared.txt"],
+            content: shared_content.clone(),
+        }],
+    );
+    let target = build_v2_torrent(
+        "mc-2.0",
+        &[
+            TorrentFile {
+                segments: vec!["fixture.invalid", "fixture", "shared.txt"],
+                content: shared_content.clone(),
+            },
+            TorrentFile {
+                segments: vec!["fixture.invalid", "fixture", "b.txt"],
+                content: other_content.clone(),
+            },
+        ],
+    );
+    let shared_nsfid = nsfid_from_url("http://fixture.invalid/fixture/shared.txt")
+        .expect("nsfid of the shared file URL");
+    let other_nsfid =
+        nsfid_from_url("http://fixture.invalid/fixture/b.txt").expect("nsfid of the other URL");
+    let manifest = json!({
+        "filetype": "nscl",
+        "namespace": NAMESPACE,
+        "revision": 1,
+        "generatedBy": "nodestone-test",
+        "generateDate": "2026-01-01T00:00:00Z",
+        // The shared URL resolves to the shared torrent, so downloading
+        // mc-2.0 has to load that torrent as well.
+        "nsci": { "raw_kv": { shared_nsfid: shared.hash, other_nsfid: target.hash } },
+        "assets": {
+            "torrents": {
+                shared.hash.clone(): {
+                    "delivery": {
+                        "url": ["${PROVIDER_URL}/fixtures/shared-1.0.torrent"],
+                        "magnetic": format!("magnet:?xt=urn:btih:{}&dn=shared-1.0", shared.hash)
+                    }
+                },
+                target.hash.clone(): {
+                    "delivery": {
+                        "url": ["${PROVIDER_URL}/fixtures/mc-2.0.torrent"],
+                        "magnetic": format!("magnet:?xt=urn:btih:{}&dn=mc-2.0", target.hash)
+                    }
+                }
+            }
+        },
+        "web_seed_mirrors": {
+            "fixture.invalid": [
+                { "from": "fixture/", "to": ["${PROVIDER_URL}/mirror-x"] }
+            ]
+        }
+    });
+
+    let shared_bytes = shared.bytes.clone();
+    let target_bytes = target.bytes.clone();
+    let shared_served = shared_content.clone();
+    let other_served = other_content.clone();
+    let daemon = RunningDaemon::start(
+        "suspend",
+        manifest,
+        false,
+        quiet_settings(),
+        move |server| {
+            server.route("/fixtures/shared-1.0.torrent", Route::ok(shared_bytes));
+            server.route("/fixtures/mc-2.0.torrent", Route::ok(target_bytes));
+            server.route("/mirror-x/shared.txt", Route::ok(shared_served));
+            server.route("/mirror-x/b.txt", Route::ok(other_served));
+        },
+    );
+    daemon.wait_manifest();
+
+    // seed.add downloads the shared torrent itself, then keeps it seeded.
+    let added = daemon
+        .rpc("seed.add", json!({"name_or_hash": "shared-1.0"}))
+        .expect("seed.add");
+    let task_id = added["task"].as_u64().expect("seed.add task id");
+    let task = daemon.wait_task(task_id);
+    assert_eq!(task["status"], "done", "shared torrent download: {task}");
+    let seeded = daemon.wait_seeded(&shared.hash);
+    assert_eq!(seeded["source"], "seed", "seed view: {seeded}");
+
+    // Downloading mc-2.0 loads the same shared torrent hash again.
+    let submitted = daemon
+        .rpc(
+            "task.submit",
+            json!({"kind": "download", "params": {"hash": target.hash}}),
+        )
+        .expect("submit mc-2.0");
+    let id = submitted["id"].as_u64().expect("task id");
+    let task = daemon.wait_task(id);
+    assert_eq!(task["status"], "done", "mc-2.0 task: {task}");
+    assert_eq!(task["result"]["failed"], 0, "mc-2.0 result: {task}");
+    assert_eq!(task["result"]["ok"], 2, "mc-2.0 result: {task}");
+
+    assert_eq!(
+        fs::read(
+            daemon
+                .download_dir
+                .join("fixture.invalid/fixture/shared.txt")
+        )
+        .expect("shared file"),
+        shared_content
+    );
+    assert_eq!(
+        fs::read(daemon.download_dir.join("fixture.invalid/fixture/b.txt")).expect("b file"),
+        other_content
+    );
+
+    // The shared torrent is seeded again with its original source.
+    let restored = daemon.wait_seeded(&shared.hash);
+    assert_eq!(restored["source"], "seed", "restored seed: {restored}");
+    let lines: Vec<&str> = task["lines"]
+        .as_array()
+        .map(|lines| lines.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    assert!(
+        lines.iter().any(|line| line.starts_with("resumed seed")),
+        "task lines: {lines:?}"
+    );
+}

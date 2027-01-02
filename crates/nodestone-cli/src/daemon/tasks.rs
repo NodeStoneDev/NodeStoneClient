@@ -401,6 +401,11 @@ fn download_task(
             );
             return Err((TASK_CANCELLED_CODE, "cancelled".to_string()));
         };
+        // A seeded torrent cannot be added to the engine again: downloads of
+        // another version that shares a torrent hash would fail with
+        // "duplicate torrent". Suspending those seeds for the duration of the
+        // download avoids that; they are restored below, whatever the outcome.
+        let suspended = suspend_overlapping_seeds(shared, &client, &params, handle);
         let outcome = run_download(
             &client,
             &shared.cache_dir,
@@ -419,6 +424,7 @@ fn download_task(
             let _ = client.take_engine_diagnostics_events();
             let _ = client.set_engine_diagnostics(false);
         }
+        resume_suspended_seeds(shared, &client, handle, suspended);
         outcome
     };
     match outcome {
@@ -443,6 +449,144 @@ fn download_task(
                 session.finish(1, Some(&message));
                 Err((1, message))
             }
+        }
+    }
+}
+
+/// One seed suspended for the duration of a download.
+struct SuspendedSeed {
+    hash: String,
+    source: String,
+}
+
+/// Origin URLs of the torrent `params` downloads, or `None` when the target
+/// cannot be resolved here (the download itself reports that error).
+fn download_urls(
+    shared: &Arc<Shared>,
+    client: &Client,
+    params: &DownloadParams,
+    handle: &Arc<TaskHandle>,
+) -> Option<std::collections::HashSet<String>> {
+    if client.local_revision() < 0 {
+        if let Err(error) = super::refresh_now_locked(shared, client) {
+            handle.update(|info| {
+                info.lines.push(format!(
+                    "manifest refresh before the download failed: {}",
+                    error.message
+                ));
+            });
+            return None;
+        }
+    }
+    let listings = client.list_torrents().ok()?;
+    let hash =
+        crate::download::resolve_hash_in(&listings, params.name.as_deref(), params.hash.as_deref())
+            .ok()?;
+    // Only a listed torrent can collide with a seed in the engine. An
+    // unlisted hash is a direct file, and `get_torrent` would download it
+    // right here, which is the download's job, not ours.
+    let listing = listings
+        .iter()
+        .find(|listing| listing.torrenthash.eq_ignore_ascii_case(&hash))?;
+    if listing.delivery_kind == "raw_file" {
+        return None;
+    }
+    let meta = client.get_torrent(&hash).ok()?.meta;
+    Some(
+        meta.real_files()
+            .filter_map(|file| file.orig_url.clone())
+            .collect(),
+    )
+}
+
+/// Suspends the seeds whose files overlap with the torrent `params` downloads.
+///
+/// The download adds every torrent it touches to the engine; a hash already
+/// loaded as a seed makes the engine reject the add as a duplicate. Call with
+/// [`Shared::client_gate`] held.
+fn suspend_overlapping_seeds(
+    shared: &Arc<Shared>,
+    client: &Client,
+    params: &DownloadParams,
+    handle: &Arc<TaskHandle>,
+) -> Vec<SuspendedSeed> {
+    if params.meta_only {
+        return Vec::new();
+    }
+    let candidates: Vec<(String, String)> = {
+        let core = shared.lock();
+        core.seeds
+            .iter()
+            .map(|(hash, seed)| (hash.clone(), seed.source.clone()))
+            .collect()
+    };
+    if candidates.is_empty() {
+        // Nothing is seeded: the download cannot collide with anything.
+        return Vec::new();
+    }
+    let Some(urls) = download_urls(shared, client, params, handle) else {
+        return Vec::new();
+    };
+    if urls.is_empty() {
+        return Vec::new();
+    }
+    let mut suspended = Vec::new();
+    for (hash, source) in candidates {
+        let overlaps = client
+            .get_torrent(&hash)
+            .map(|delivery| {
+                delivery
+                    .meta
+                    .real_files()
+                    .filter_map(|file| file.orig_url.as_deref())
+                    .any(|url| urls.contains(url))
+            })
+            .unwrap_or(false);
+        if !overlaps {
+            continue;
+        }
+        if let Err(error) = client.stop_seed(&hash) {
+            handle.update(|info| {
+                info.lines.push(format!(
+                    "could not suspend overlapping seed {hash}: {}",
+                    error.message
+                ));
+            });
+            continue;
+        }
+        {
+            let mut core = shared.lock();
+            core.seeds.remove(&hash);
+            let views = Shared::seed_views(&core);
+            drop(core);
+            shared.bus.publish("seed.status", json!({"seeds": views}));
+        }
+        suspended.push(SuspendedSeed { hash, source });
+    }
+    suspended
+}
+
+/// Re-adds the seeds suspended by [`suspend_overlapping_seeds`], keeping their
+/// original `source`. Failures are recorded on the task instead of panicking.
+fn resume_suspended_seeds(
+    shared: &Arc<Shared>,
+    client: &Client,
+    handle: &Arc<TaskHandle>,
+    suspended: Vec<SuspendedSeed>,
+) {
+    for seed in suspended {
+        let resumed = match client.get_torrent(&seed.hash) {
+            Ok(delivery) => seeds::seed_now_locked(shared, client, &delivery.meta, &seed.source)
+                .map(|view| view.status.name)
+                .map_err(|error| error.message),
+            Err(error) => Err(error.message),
+        };
+        match resumed {
+            Ok(name) => handle.update(|info| info.lines.push(format!("resumed seed {name}"))),
+            Err(message) => handle.update(|info| {
+                info.lines
+                    .push(format!("could not resume seed {}: {message}", seed.hash));
+            }),
         }
     }
 }
